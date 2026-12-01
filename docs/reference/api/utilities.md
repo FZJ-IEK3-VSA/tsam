@@ -26,6 +26,17 @@ aggregation of per-column metrics.
 ::: tsam.plot
     options: { show_root_heading: true, show_root_toc_entry: false, heading_level: 3 }
 
+## Joint-distribution and chronology metrics
+
+`combination_accuracy` scores weighted sums of columns — a net load, a combined
+peak, or by default every pairwise sum and difference — as if each were a column
+of its own. `chronology_statistics` reports how fast each column changes inside
+a period. Both complement the per-column `result.accuracy` and the correlation
+errors in `result.concurrency`.
+
+::: tsam.metrics
+    options: { show_root_heading: true, show_root_toc_entry: false, heading_level: 3 }
+
 ## Low-level aggregation
 
 The clustering and representation primitives the pipeline dispatches to.
