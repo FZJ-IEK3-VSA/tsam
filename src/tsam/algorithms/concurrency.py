@@ -6,6 +6,15 @@ here produces the same per-attribute duration curve — and therefore the same
 marginal distribution — and differs only in how much cross-attribute
 **concurrency** (co-incidence in time, i.e. the empirical copula) it preserves.
 
+The strategies fall into two groups. ``independent`` and ``medoid`` give every
+attribute its own order, taken from the cluster's mean profile or from its
+medoid period. ``reference``, ``consensus`` and ``assignment`` share one order
+across all attributes, which pairs the attributes rank by rank: every
+attribute's highest value lands on the same time step. That is a conservative
+assumption for a coincident peak, not a reproduction of how the attributes
+co-occur, and the three differ only in where on the time axis the shared order
+is placed.
+
 Each strategy returns an ``order`` array of shape ``(n_attrs, n_timesteps)``:
 the timestep position that each attribute's ascending duration-curve value is
 placed at. ``final_repr[attr, order[attr]] = repr_values[attr]``.
@@ -42,9 +51,11 @@ def _independent(
 ) -> np.ndarray:
     """Order each attribute by its own mean profile.
 
-    Fits every attribute's distribution best, but the resulting time axes differ
-    between attributes, so concurrency across attributes is lost. This is the
-    default and matches the historical behaviour.
+    Stays closest to every attribute's mean profile. Values are paired the way
+    the mean profiles are, so the scatter between attributes within the cluster
+    is lost and attributes with a weak daily pattern follow the others more
+    strongly than they really do. This is the default and matches the historical
+    behaviour.
     """
     return means.argsort(axis=1, kind="stable")
 
@@ -58,8 +69,9 @@ def _reference(
     """Broadcast the reference attribute's ordering to all attributes.
 
     A single temporal ordering is derived from the reference attribute's mean
-    profile and applied to every attribute, so their co-incidence with the
-    reference attribute is preserved.
+    profile and applied to every attribute. All attributes are thereby paired
+    rank by rank: each one's highest value falls where the reference attribute
+    peaks.
     """
     if reference_attribute_idx is None:
         raise ValueError("The 'reference' strategy requires a reference attribute.")
@@ -98,8 +110,8 @@ def _consensus(
 
     Standardises every attribute's mean profile, takes the first principal
     component of the profile matrix as a consensus time axis, and broadcasts it
-    to all attributes. Balances concurrency across all attributes without needing
-    a manual reference choice.
+    to all attributes. Pairs the attributes rank by rank like ``reference``, but
+    places the shared order without a manual reference choice.
     """
     n_attrs, n_timesteps = means.shape
     std = means.std(axis=1, keepdims=True)
@@ -121,7 +133,9 @@ def _assignment(
     Assigns duration-curve ranks to timesteps to minimise the total squared
     deviation from the cluster's mean profile across all attributes
     simultaneously (a linear assignment problem). The cost of placing rank ``r``
-    at timestep ``t`` is that squared deviation summed over attributes.
+    at timestep ``t`` is that squared deviation summed over attributes. Like
+    ``reference`` and ``consensus`` it pairs the attributes rank by rank; only
+    the placement of the shared order differs.
     """
     from scipy.optimize import linear_sum_assignment
 

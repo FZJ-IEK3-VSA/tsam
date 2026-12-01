@@ -48,6 +48,20 @@ ExtremeMethod = Literal[
 # the ``ExtremeMethod`` type alias above (single source of truth).
 EXTREME_METHODS: tuple[str, ...] = get_args(ExtremeMethod)
 
+ConcurrencyMethod = Literal[
+    "independent",
+    "reference",
+    "medoid",
+    "consensus",
+    "assignment",
+]
+
+# Runtime-checkable tuple of the valid ordering strategies of the distribution
+# representation, kept in sync with the ``ConcurrencyMethod`` type alias above.
+# It must list the same names as the strategy registry in
+# ``tsam.algorithms.concurrency`` (a test pins the two together).
+CONCURRENCY_METHODS: tuple[str, ...] = get_args(ConcurrencyMethod)
+
 Solver = Literal["highs", "cbc", "gurobi", "cplex"]
 
 
@@ -156,27 +170,34 @@ class Distribution:
             representations where the group is a segment, not a cluster).
         preserve_minmax: If True, also preserves min/max values per timestep
             (equivalent to old "distribution_minmax").
-        reference_attribute: Name of a data column. If given, a single temporal
-            ordering derived from this attribute is applied to all attributes,
-            preserving their concurrency (co-incidence in time) with the
-            reference attribute while each attribute still fits its own
-            distribution. Only valid with ``scope="local"``. Equivalent to
-            ``concurrency="reference"``.
-        concurrency: Strategy used to derive the synthetic time axis, one of
-            ``"independent"``, ``"reference"``, ``"medoid"``, ``"consensus"``,
-            ``"assignment"``. All strategies preserve every attribute's marginal
-            distribution and differ only in how the attributes' concurrency is
-            preserved:
+        reference_attribute: Name of a data column whose mean profile supplies
+            the single time order used by ``concurrency="reference"``. Only
+            valid with ``scope="local"``. Giving it without ``concurrency``
+            selects ``"reference"``; no other strategy uses it.
+        concurrency: Strategy used to lay each attribute's duration-curve values
+            onto the time axis, one of ``"independent"``, ``"reference"``,
+            ``"medoid"``, ``"consensus"``, ``"assignment"``. Every strategy
+            keeps each attribute's own distribution. They differ in which values
+            of different attributes end up on the same time step, i.e. in the
+            attributes' concurrency (co-incidence in time):
 
-            - ``"independent"`` (default): each attribute ordered by its own mean
-              profile — best marginal fit, concurrency across attributes lost.
-            - ``"reference"``: single ordering from ``reference_attribute``.
-            - ``"medoid"``: each attribute ordered by the cluster medoid's ranks,
-              reproducing a real period's joint co-occurrence.
-            - ``"consensus"``: single ordering from the first principal component
-              of all attributes' mean profiles.
-            - ``"assignment"``: optimal single ordering minimising total
-              deviation from the cluster mean profile across all attributes.
+            - ``"independent"`` (default): each attribute is ordered by its own
+              mean profile. Closest to each attribute's typical shape; values
+              are paired the way the mean profiles are, which overstates how
+              strongly attributes with a weak daily pattern follow the others.
+            - ``"medoid"``: each attribute is ordered by the ranks of the
+              cluster's medoid period, so values are paired the way they were
+              in that real period.
+            - ``"reference"``, ``"consensus"``, ``"assignment"``: one order is
+              shared by all attributes, so every attribute's highest value
+              falls on the same time step, its second highest on another, and
+              so on. This yields a conservative coincident peak, but it makes
+              all attributes rise and fall together and is wrong for attributes
+              that move in opposite directions. The three differ only in where
+              on the time axis the shared order is placed: by
+              ``reference_attribute``'s mean profile, by the first principal
+              component of all mean profiles, or by the best fit to all mean
+              profiles.
 
             Only valid with ``scope="local"``. If None, resolves to
             ``"reference"`` when ``reference_attribute`` is given, otherwise
@@ -197,11 +218,14 @@ class Distribution:
     scope: Literal["local", "global", "cluster"] = "local"
     preserve_minmax: bool = False
     reference_attribute: str | None = None
-    concurrency: (
-        Literal["independent", "reference", "medoid", "consensus", "assignment"] | None
-    ) = None
+    concurrency: ConcurrencyMethod | None = None
 
     def __post_init__(self) -> None:
+        if self.concurrency is not None and self.concurrency not in CONCURRENCY_METHODS:
+            raise ValueError(
+                f"Unknown concurrency method {self.concurrency!r}. "
+                f"Valid options: {list(CONCURRENCY_METHODS)}"
+            )
         if self.scope == "cluster":
             warnings.warn(
                 'Distribution scope="cluster" is deprecated; use scope="local" '
@@ -226,6 +250,18 @@ class Distribution:
         if self.concurrency == "reference" and self.reference_attribute is None:
             raise ValueError(
                 "concurrency='reference' requires reference_attribute to be set."
+            )
+        if self.reference_attribute is not None and self.concurrency not in (
+            None,
+            "reference",
+        ):
+            warnings.warn(
+                f"reference_attribute={self.reference_attribute!r} has no effect "
+                f"together with concurrency={self.concurrency!r}: only the "
+                '"reference" strategy uses it. Drop reference_attribute or set '
+                'concurrency="reference".',
+                UserWarning,
+                stacklevel=2,
             )
 
     def to_dict(self) -> dict[str, Any]:

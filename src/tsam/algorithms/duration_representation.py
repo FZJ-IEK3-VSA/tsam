@@ -49,9 +49,10 @@ def duration_representation(
             values onto the synthetic time axis, one of
             :data:`~tsam.algorithms.concurrency.CONCURRENCY_METHODS`. All
             strategies preserve every attribute's marginal distribution and
-            differ only in how cross-attribute concurrency is preserved. Only
-            supported with ``distribution_period_wise=True``. ``None`` uses
-            ``"independent"``.
+            differ only in which values of different attributes share a time
+            step. Only supported with ``distribution_period_wise=True``.
+            ``None`` uses ``"reference"`` when ``reference_attribute_idx`` is
+            given, otherwise ``"independent"``.
         reference_attribute_idx: Attribute index required by the ``"reference"``
             concurrency strategy; ignored otherwise.
 
@@ -125,7 +126,7 @@ def duration_representation(
             raise ValueError(
                 "A concurrency-preserving duration representation "
                 f"(concurrency_method={concurrency_method!r}) is only supported "
-                "with distribution_period_wise=True (scope='cluster')."
+                "with distribution_period_wise=True (scope='local')."
             )
         cluster_centers_list = []
         for a in candidates_df.columns.get_level_values(0).unique():

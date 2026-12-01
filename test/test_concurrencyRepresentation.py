@@ -219,6 +219,38 @@ def test_distribution_config_concurrency_roundtrip():
         Distribution(concurrency="reference")
 
 
+def test_config_and_algorithm_list_the_same_strategies():
+    """The config validates against the names the algorithm registry accepts."""
+    from tsam.config import CONCURRENCY_METHODS as config_methods
+
+    assert config_methods == CONCURRENCY_METHODS
+
+
+def test_unknown_concurrency_method_is_rejected_at_construction():
+    """A misspelt strategy fails when the config is built, not mid-aggregation."""
+    with pytest.raises(ValueError, match="Unknown concurrency method 'mediod'"):
+        Distribution(concurrency="mediod")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("method", ["independent", "medoid", "consensus", "assignment"])
+def test_reference_attribute_warns_when_the_strategy_ignores_it(method):
+    """Only ``reference`` uses reference_attribute; elsewhere it is ignored."""
+    with pytest.warns(UserWarning, match="reference_attribute='Load' has no effect"):
+        dist = Distribution(concurrency=method, reference_attribute="Load")
+    # A warning, not an error: a stored configuration carrying both keeps loading.
+    with pytest.warns(UserWarning, match="has no effect"):
+        assert Distribution.from_dict(dist.to_dict()) == dist
+
+
+def test_reference_attribute_without_strategy_does_not_warn():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Distribution(reference_attribute="Load")
+        Distribution(concurrency="reference", reference_attribute="Load")
+
+
 @pytest.mark.parametrize("method", ["medoid", "reference"])
 def test_concurrency_rejected_on_segment_representation(method):
     """concurrency / reference_attribute belong on the cluster representation,
