@@ -6,10 +6,11 @@ here produces the same per-attribute duration curve — and therefore the same
 marginal distribution — and differs only in how much cross-attribute
 **concurrency** (co-incidence in time, i.e. the empirical copula) it preserves.
 
-The strategies fall into two groups. ``independent``, ``medoid`` and
-``best_member`` give every attribute its own order, taken from the cluster's
-mean profile or from one of its real periods (the medoid, or the member whose
-timing best reproduces the cluster's correlations). ``reference``,
+The strategies fall into two groups. ``independent``, ``medoid``,
+``best_member`` and ``correlation`` give every attribute its own order, taken
+from the cluster's mean profile or from its real periods: the medoid, the
+member whose timing best reproduces the cluster's correlations, or — for
+``correlation`` — one such member per attribute, chosen jointly. ``reference``,
 ``consensus`` and ``assignment`` share one order
 across all attributes, which pairs the attributes rank by rank: every
 attribute's highest value lands on the same time step. That is a conservative
@@ -28,7 +29,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from tsam.algorithms.selection import deterministic_argmin
+from tsam.algorithms.selection import deterministic_argmax, deterministic_argmin
 
 
 def _first_principal_component(matrix: np.ndarray) -> np.ndarray:
@@ -171,41 +172,31 @@ def _order_from_template(template: np.ndarray, tie_break: np.ndarray) -> np.ndar
     return np.asarray(np.lexsort((tie_break, np.round(template, 10)), axis=-1))
 
 
-def _best_member(
+def _member_candidates(
     cluster_data: np.ndarray,
     means: np.ndarray,
     repr_values: np.ndarray,
-    reference_attribute_idx: int | None,
-) -> np.ndarray:
-    """Order every attribute by the ranks of the best-fitting cluster member.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The typical period each member would produce as the timing template.
 
-    Like ``medoid`` this borrows the timing of one real period, so values are
-    paired the way they were in that period. The period is chosen for that
-    purpose rather than for being central: every member is tried as the
-    template, and the one whose resulting typical period comes closest to the
-    cluster's pooled correlation matrix (over all members and time steps) is
-    kept. Ties inside a member's profile follow the cluster mean profile, see
-    :func:`_order_from_template`.
+    For every member and attribute the duration-curve values are laid out in
+    the member's rank order (ties follow the cluster mean profile, see
+    :func:`_order_from_template`). Candidates and cluster are then standardised
+    with the cluster's pooled mean and spread per attribute, so that everything
+    built on them is independent of column weights and scaling. All candidates
+    share the same duration curves and hence the same variances, which leaves
+    the pairing of values as the only thing that separates them.
 
-    The comparison uses standardised attributes, so column weights and scaling
-    do not influence which member is chosen. All candidates share the same
-    duration curves and hence the same variances, which leaves the pairing of
-    values as the only thing that separates them.
-
-    A single-attribute cluster has nothing to pair and is ordered like
-    ``independent``; a one-member cluster is reproduced as that member.
+    Returns:
+        ``orders``, the rank order per attribute and member, shape
+        ``(n_attrs, n_cands, n_timesteps)``; ``z``, the standardised candidates
+        in the same shape; and ``target``, the cluster's pooled correlation
+        matrix over all members and time steps, shape ``(n_attrs, n_attrs)``.
     """
-    n_attrs, n_cands, n_timesteps = cluster_data.shape
-    if n_attrs < 2:
-        return _independent(cluster_data, means, repr_values, reference_attribute_idx)
-
+    n_attrs = cluster_data.shape[0]
     orders = _order_from_template(
         cluster_data, np.broadcast_to(means[:, None, :], cluster_data.shape)
     )
-    if n_cands == 1:
-        return np.asarray(orders[:, 0, :])
-
-    # The typical period each member would produce as the template.
     candidates = np.empty(cluster_data.shape)
     np.put_along_axis(
         candidates,
@@ -224,20 +215,126 @@ def _best_member(
     standardised = (pooled - centre[:, None]) / scale[:, None]
     target = standardised @ standardised.T / pooled.shape[1]
     z = (candidates - centre[:, None, None]) / scale[:, None, None]
+    return orders, z, target
 
-    # Squared Frobenius distance between each candidate's correlation matrix
-    # R = Z Z^T / T and the pooled one, expanded so that only (T x T) Gram
-    # matrices are formed per member — never an (attrs x attrs) matrix each,
-    # which would not scale to wide data:
-    #   ||R - Q||^2 = ||Z^T Z||^2 / T^2 - 2 <Z, Q Z> / T + ||Q||^2
+
+def _closest_member(z: np.ndarray, target: np.ndarray) -> int:
+    """Index of the member whose candidate best matches the pooled correlations.
+
+    Minimises the squared Frobenius distance between each candidate's
+    correlation matrix ``R = Z Z^T / T`` and the pooled one ``Q``, expanded so
+    that only ``(T x T)`` Gram matrices are formed per member — never an
+    ``(attrs x attrs)`` matrix each, which would not scale to wide data::
+
+        ||R - Q||^2 = ||Z^T Z||^2 / T^2 - 2 <Z, Q Z> / T + ||Q||^2
+    """
+    n_attrs, _, n_timesteps = z.shape
     gram = z.transpose(1, 2, 0) @ z.transpose(1, 0, 2)
     own = (gram**2).sum(axis=(1, 2)) / n_timesteps**2
     cross = (z * (target @ z.reshape(n_attrs, -1)).reshape(z.shape)).sum(
         axis=(0, 2)
     ) / n_timesteps
     error = own - 2.0 * cross + (target**2).sum()
+    return deterministic_argmin(error)
 
-    return np.asarray(orders[:, deterministic_argmin(error), :])
+
+def _best_member(
+    cluster_data: np.ndarray,
+    means: np.ndarray,
+    repr_values: np.ndarray,
+    reference_attribute_idx: int | None,
+) -> np.ndarray:
+    """Order every attribute by the ranks of the best-fitting cluster member.
+
+    Like ``medoid`` this borrows the timing of one real period, so values are
+    paired the way they were in that period. The period is chosen for that
+    purpose rather than for being central: every member is tried as the
+    template, and the one whose resulting typical period comes closest to the
+    cluster's pooled correlation matrix (over all members and time steps) is
+    kept. See :func:`_member_candidates` for how the candidates are built.
+
+    A single-attribute cluster has nothing to pair and is ordered like
+    ``independent``; a one-member cluster is reproduced as that member.
+    """
+    n_attrs, n_cands, _ = cluster_data.shape
+    if n_attrs < 2:
+        return _independent(cluster_data, means, repr_values, reference_attribute_idx)
+
+    orders, z, target = _member_candidates(cluster_data, means, repr_values)
+    if n_cands == 1:
+        return np.asarray(orders[:, 0, :])
+    return np.asarray(orders[:, _closest_member(z, target), :])
+
+
+# Improvements smaller than this no longer count as one. It sits one decimal
+# above the rounding used to break ties (see `tsam.algorithms.selection`), so a
+# move is only taken when it is distinguishable from floating-point noise.
+_MIN_IMPROVEMENT = 1e-9
+
+
+def _correlation(
+    cluster_data: np.ndarray,
+    means: np.ndarray,
+    repr_values: np.ndarray,
+    reference_attribute_idx: int | None,
+) -> np.ndarray:
+    """Order each attribute by a real member's ranks, chosen jointly per attribute.
+
+    ``best_member`` makes every attribute follow the same real period. One
+    period can only match so many pairwise relations at once, and the more
+    attributes there are, the less likely any single member fits them all.
+    Here every attribute still follows the timing of a real member, but not
+    necessarily the same one: starting from the best single member, the
+    attribute-and-member change that brings the typical period's correlation
+    matrix closest to the cluster's pooled one is applied, again and again,
+    until no single change improves it. Each step strictly lowers the error, so
+    the search ends, and it ends at or below the error of ``best_member``.
+
+    Always taking the best available change (rather than sweeping the
+    attributes in turn) makes the result independent of the column order.
+
+    A single-attribute cluster has nothing to pair and is ordered like
+    ``independent``; a one-member cluster is reproduced as that member.
+    """
+    n_attrs, n_cands, n_timesteps = cluster_data.shape
+    if n_attrs < 2:
+        return _independent(cluster_data, means, repr_values, reference_attribute_idx)
+
+    orders, z, target = _member_candidates(cluster_data, means, repr_values)
+    if n_cands == 1:
+        return np.asarray(orders[:, 0, :])
+
+    attrs = np.arange(n_attrs)
+    choice = np.full(n_attrs, _closest_member(z, target))
+    current = z[attrs, choice, :]
+
+    # cost[a, n]: squared error of attribute a's correlations with all other
+    # attributes if a followed member n and the others stayed as they are. The
+    # total error changes by twice the change of this cost when a switches.
+    cost = np.empty((n_attrs, n_cands))
+    for a in attrs:
+        deviation = (z[a] @ current.T / n_timesteps - target[a]) ** 2
+        deviation[:, a] = 0.0
+        cost[a] = deviation.sum(axis=1)
+
+    # Far more moves than ever observed (a handful per attribute); the bound
+    # only guards against cycling on accumulated rounding.
+    for _ in range(50 * n_attrs):
+        gain = cost[attrs, choice][:, None] - cost
+        attr, member = divmod(deterministic_argmax(gain), n_cands)
+        if gain[attr, member] <= _MIN_IMPROVEMENT:
+            break
+        # Only the terms that pair another attribute with `attr` change.
+        replaced = current[attr].copy()
+        current[attr] = z[attr, member]
+        shift = (z @ current[attr] / n_timesteps - target[:, attr, None]) ** 2 - (
+            z @ replaced / n_timesteps - target[:, attr, None]
+        ) ** 2
+        shift[attr] = 0.0
+        cost += shift
+        choice[attr] = member
+
+    return np.asarray(orders[attrs, choice, :])
 
 
 _Strategy = Callable[[np.ndarray, np.ndarray, np.ndarray, int | None], np.ndarray]
@@ -249,6 +346,7 @@ _STRATEGIES: dict[str, _Strategy] = {
     "consensus": _consensus,
     "assignment": _assignment,
     "best_member": _best_member,
+    "correlation": _correlation,
 }
 
 #: The ordering strategies supported by the distribution representation.

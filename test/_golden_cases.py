@@ -164,6 +164,24 @@ _NEW_KWARGS: dict[str, dict] = {
             ),
         ),
     },
+    "hierarchical_distribution_correlation": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="correlation"),
+        ),
+    },
+    "hierarchical_distribution_correlation_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="correlation", preserve_minmax=True
+            ),
+        ),
+    },
     "hierarchical_segmentation": {
         "n_clusters": 8,
         "period_duration": 24,
@@ -793,6 +811,18 @@ _META: dict[str, dict] = {
         "rtol": 1e-10,
     },
     "hierarchical_distribution_best_member_minmax": {
+        "seed": None,
+        "only_datasets": ["testdata"],
+        "max_timesteps": None,
+        "rtol": 1e-10,
+    },
+    "hierarchical_distribution_correlation": {
+        "seed": None,
+        "only_datasets": ["testdata"],
+        "max_timesteps": None,
+        "rtol": 1e-10,
+    },
+    "hierarchical_distribution_correlation_minmax": {
         "seed": None,
         "only_datasets": ["testdata"],
         "max_timesteps": None,
