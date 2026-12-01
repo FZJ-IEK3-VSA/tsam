@@ -54,6 +54,7 @@ ConcurrencyMethod = Literal[
     "medoid",
     "consensus",
     "assignment",
+    "best_member",
 ]
 
 # Runtime-checkable tuple of the valid ordering strategies of the distribution
@@ -176,10 +177,10 @@ class Distribution:
             selects ``"reference"``; no other strategy uses it.
         concurrency: Strategy used to lay each attribute's duration-curve values
             onto the time axis, one of ``"independent"``, ``"reference"``,
-            ``"medoid"``, ``"consensus"``, ``"assignment"``. Every strategy
-            keeps each attribute's own distribution. They differ in which values
-            of different attributes end up on the same time step, i.e. in the
-            attributes' concurrency (co-incidence in time):
+            ``"medoid"``, ``"consensus"``, ``"assignment"``, ``"best_member"``.
+            Every strategy keeps each attribute's own distribution. They differ
+            in which values of different attributes end up on the same time
+            step, i.e. in the attributes' concurrency (co-incidence in time):
 
             - ``"independent"`` (default): each attribute is ordered by its own
               mean profile. Closest to each attribute's typical shape; values
@@ -188,6 +189,12 @@ class Distribution:
             - ``"medoid"``: each attribute is ordered by the ranks of the
               cluster's medoid period, so values are paired the way they were
               in that real period.
+            - ``"best_member"``: like ``"medoid"``, but the real period is the
+              cluster member whose timing best reproduces the cluster's
+              correlations between attributes, rather than its most central
+              one. Where that period holds the same value at several time
+              steps (a solar column at night), the cluster mean profile decides
+              their order.
             - ``"reference"``, ``"consensus"``, ``"assignment"``: one order is
               shared by all attributes, so every attribute's highest value
               falls on the same time step, its second highest on another, and

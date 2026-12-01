@@ -146,6 +146,24 @@ _NEW_KWARGS: dict[str, dict] = {
             representation=Distribution(concurrency="medoid", preserve_minmax=True),
         ),
     },
+    "hierarchical_distribution_best_member": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="best_member"),
+        ),
+    },
+    "hierarchical_distribution_best_member_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="best_member", preserve_minmax=True
+            ),
+        ),
+    },
     "hierarchical_segmentation": {
         "n_clusters": 8,
         "period_duration": 24,
@@ -763,6 +781,18 @@ _META: dict[str, dict] = {
         "rtol": 1e-10,
     },
     "hierarchical_distribution_medoid_minmax": {
+        "seed": None,
+        "only_datasets": ["testdata"],
+        "max_timesteps": None,
+        "rtol": 1e-10,
+    },
+    "hierarchical_distribution_best_member": {
+        "seed": None,
+        "only_datasets": ["testdata"],
+        "max_timesteps": None,
+        "rtol": 1e-10,
+    },
+    "hierarchical_distribution_best_member_minmax": {
         "seed": None,
         "only_datasets": ["testdata"],
         "max_timesteps": None,

@@ -6,9 +6,11 @@ here produces the same per-attribute duration curve — and therefore the same
 marginal distribution — and differs only in how much cross-attribute
 **concurrency** (co-incidence in time, i.e. the empirical copula) it preserves.
 
-The strategies fall into two groups. ``independent`` and ``medoid`` give every
-attribute its own order, taken from the cluster's mean profile or from its
-medoid period. ``reference``, ``consensus`` and ``assignment`` share one order
+The strategies fall into two groups. ``independent``, ``medoid`` and
+``best_member`` give every attribute its own order, taken from the cluster's
+mean profile or from one of its real periods (the medoid, or the member whose
+timing best reproduces the cluster's correlations). ``reference``,
+``consensus`` and ``assignment`` share one order
 across all attributes, which pairs the attributes rank by rank: every
 attribute's highest value lands on the same time step. That is a conservative
 assumption for a coincident peak, not a reproduction of how the attributes
@@ -147,6 +149,97 @@ def _assignment(
     return np.broadcast_to(shared_order, (n_attrs, n_timesteps))
 
 
+def _order_from_template(template: np.ndarray, tie_break: np.ndarray) -> np.ndarray:
+    """Rank order of ``template`` along its last axis, ties settled by ``tie_break``.
+
+    A real period often holds one value at several time steps: a solar column is
+    zero all night. Where the cluster's duration curve has more non-zero values
+    than the template has, the surplus must land on some of those tied time
+    steps. Plain time order would send it to the end of the period (sunshine
+    late in the evening); ordering the tied steps by ``tie_break`` — the
+    cluster's mean profile — sends it where the cluster as a whole is highest
+    (dawn and dusk). Steps tied in both keep their time order.
+
+    Args:
+        template: Profiles whose ranks define the order, time steps last.
+        tie_break: Same shape as ``template``; consulted only where
+            ``template`` is tied.
+
+    Returns:
+        The argsort positions along the last axis.
+    """
+    return np.asarray(np.lexsort((tie_break, np.round(template, 10)), axis=-1))
+
+
+def _best_member(
+    cluster_data: np.ndarray,
+    means: np.ndarray,
+    repr_values: np.ndarray,
+    reference_attribute_idx: int | None,
+) -> np.ndarray:
+    """Order every attribute by the ranks of the best-fitting cluster member.
+
+    Like ``medoid`` this borrows the timing of one real period, so values are
+    paired the way they were in that period. The period is chosen for that
+    purpose rather than for being central: every member is tried as the
+    template, and the one whose resulting typical period comes closest to the
+    cluster's pooled correlation matrix (over all members and time steps) is
+    kept. Ties inside a member's profile follow the cluster mean profile, see
+    :func:`_order_from_template`.
+
+    The comparison uses standardised attributes, so column weights and scaling
+    do not influence which member is chosen. All candidates share the same
+    duration curves and hence the same variances, which leaves the pairing of
+    values as the only thing that separates them.
+
+    A single-attribute cluster has nothing to pair and is ordered like
+    ``independent``; a one-member cluster is reproduced as that member.
+    """
+    n_attrs, n_cands, n_timesteps = cluster_data.shape
+    if n_attrs < 2:
+        return _independent(cluster_data, means, repr_values, reference_attribute_idx)
+
+    orders = _order_from_template(
+        cluster_data, np.broadcast_to(means[:, None, :], cluster_data.shape)
+    )
+    if n_cands == 1:
+        return np.asarray(orders[:, 0, :])
+
+    # The typical period each member would produce as the template.
+    candidates = np.empty(cluster_data.shape)
+    np.put_along_axis(
+        candidates,
+        orders,
+        np.broadcast_to(repr_values[:, None, :], cluster_data.shape),
+        axis=2,
+    )
+
+    pooled = cluster_data.reshape(n_attrs, -1)
+    centre = pooled.mean(axis=1)
+    scale = pooled.std(axis=1)
+    # A constant attribute has no co-variation to reproduce; leaving it
+    # unscaled makes it contribute nothing instead of dividing by zero.
+    scale[np.ptp(pooled, axis=1) == 0] = 1.0
+
+    standardised = (pooled - centre[:, None]) / scale[:, None]
+    target = standardised @ standardised.T / pooled.shape[1]
+    z = (candidates - centre[:, None, None]) / scale[:, None, None]
+
+    # Squared Frobenius distance between each candidate's correlation matrix
+    # R = Z Z^T / T and the pooled one, expanded so that only (T x T) Gram
+    # matrices are formed per member — never an (attrs x attrs) matrix each,
+    # which would not scale to wide data:
+    #   ||R - Q||^2 = ||Z^T Z||^2 / T^2 - 2 <Z, Q Z> / T + ||Q||^2
+    gram = z.transpose(1, 2, 0) @ z.transpose(1, 0, 2)
+    own = (gram**2).sum(axis=(1, 2)) / n_timesteps**2
+    cross = (z * (target @ z.reshape(n_attrs, -1)).reshape(z.shape)).sum(
+        axis=(0, 2)
+    ) / n_timesteps
+    error = own - 2.0 * cross + (target**2).sum()
+
+    return np.asarray(orders[:, deterministic_argmin(error), :])
+
+
 _Strategy = Callable[[np.ndarray, np.ndarray, np.ndarray, int | None], np.ndarray]
 
 _STRATEGIES: dict[str, _Strategy] = {
@@ -155,6 +248,7 @@ _STRATEGIES: dict[str, _Strategy] = {
     "medoid": _medoid,
     "consensus": _consensus,
     "assignment": _assignment,
+    "best_member": _best_member,
 }
 
 #: The ordering strategies supported by the distribution representation.

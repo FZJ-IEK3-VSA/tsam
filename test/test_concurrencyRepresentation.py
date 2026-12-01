@@ -12,7 +12,9 @@ time) across a common time axis is preserved:
 - ``reference``:   one attribute's ordering, broadcast to all;
 - ``medoid``:      the cluster medoid's per-attribute ranks (a real period);
 - ``consensus``:   first principal component of all mean profiles;
-- ``assignment``:  optimal single ordering vs the mean profile.
+- ``assignment``:  optimal single ordering vs the mean profile;
+- ``best_member``: the per-attribute ranks of the member whose timing best
+  reproduces the cluster's correlations.
 """
 
 import numpy as np
@@ -21,7 +23,11 @@ import pytest
 
 from conftest import TESTDATA_CSV
 from tsam import ClusterConfig, Distribution, aggregate
-from tsam.algorithms.concurrency import CONCURRENCY_METHODS
+from tsam.algorithms.concurrency import (
+    CONCURRENCY_METHODS,
+    _order_from_template,
+    compute_ordering,
+)
 from tsam.algorithms.duration_representation import duration_representation
 
 # A small multi-attribute, multi-member cluster: 2 attributes, 3 time steps,
@@ -113,12 +119,169 @@ def test_medoid_method_reproduces_medoid_ordering():
         assert np.all(np.diff(result[0, block][medoid_order]) >= -1e-9)
 
 
-@pytest.mark.parametrize("method", ["medoid", "consensus"])
+@pytest.mark.parametrize("method", ["medoid", "consensus", "best_member"])
 def test_svd_and_medoid_are_deterministic(method):
-    """medoid (argmin tie-break) and consensus (SVD sign) must be reproducible."""
+    """medoid and best_member (argmin tie-break) and consensus (SVD sign) must
+    be reproducible."""
     a = _run(method)
     b = _run(method)
     np.testing.assert_array_equal(a, b)
+
+
+def _cluster_inputs(candidates, n_timesteps):
+    """The arrays ``duration_representation`` hands to ``compute_ordering``."""
+    n_attrs = candidates.shape[1] // n_timesteps
+    cluster_data = candidates.reshape(-1, n_attrs, n_timesteps).transpose(1, 0, 2)
+    flat = np.sort(cluster_data.reshape(n_attrs, -1), axis=1, kind="stable")
+    repr_values = flat.reshape(n_attrs, n_timesteps, len(candidates)).mean(axis=2)
+    means = np.round(cluster_data.mean(axis=1), 10)
+    return cluster_data, means, repr_values
+
+
+# The exact order each strategy returned for ``_CANDIDATES`` before
+# ``best_member`` was added. Golden files only compare reconstructions to 1e-7;
+# this pins the permutations themselves, so a new strategy cannot shift an
+# existing one unnoticed.
+_PINNED_ORDERS = {
+    "independent": [[0, 2, 1], [0, 1, 2]],
+    "reference": [[0, 2, 1], [0, 2, 1]],
+    "medoid": [[2, 0, 1], [0, 2, 1]],
+    "consensus": [[1, 0, 2], [1, 0, 2]],
+    "assignment": [[0, 1, 2], [0, 1, 2]],
+}
+
+
+@pytest.mark.parametrize("method", list(_PINNED_ORDERS))
+def test_existing_strategies_keep_their_exact_order(method):
+    cluster_data, means, repr_values = _cluster_inputs(_CANDIDATES, _TS_PER_PERIOD)
+    order = compute_ordering(
+        cluster_data, means, repr_values, method, 0 if method == "reference" else None
+    )
+    np.testing.assert_array_equal(order, _PINNED_ORDERS[method])
+
+
+def test_template_ties_follow_the_tie_break_profile():
+    """Where the template holds one value at several steps, the tie-break
+    profile orders them; steps tied in both keep their time order."""
+    template = np.array([0.0, 5.0, 0.0, 0.0, 0.0])
+    tie_break = np.array([1.0, 9.0, 3.0, 2.0, 1.0])
+    np.testing.assert_array_equal(
+        _order_from_template(template, tie_break), [0, 4, 3, 2, 1]
+    )
+    # Plain time order would have put the surplus at the end instead.
+    np.testing.assert_array_equal(template.argsort(kind="stable"), [0, 2, 3, 4, 1])
+
+
+def _correlation_distance(candidate, cluster_data):
+    """Squared Frobenius distance between the correlation matrix of one
+    candidate period and that of the pooled cluster, computed directly."""
+    pooled = cluster_data.reshape(cluster_data.shape[0], -1)
+    centre = pooled.mean(axis=1, keepdims=True)
+    scale = pooled.std(axis=1, keepdims=True)
+    scale[scale == 0] = 1.0
+    z = (candidate - centre) / scale
+    y = (pooled - centre) / scale
+    return ((z @ z.T / z.shape[1] - y @ y.T / y.shape[1]) ** 2).sum()
+
+
+def _best_member_by_brute_force(cluster_data, means, repr_values):
+    n_attrs, n_cands, _ = cluster_data.shape
+    rows = np.arange(n_attrs)[:, None]
+    orders, errors = [], []
+    for member in range(n_cands):
+        order = _order_from_template(cluster_data[:, member, :], means)
+        candidate = np.empty_like(repr_values)
+        candidate[rows, order] = repr_values
+        orders.append(order)
+        errors.append(_correlation_distance(candidate, cluster_data))
+    return orders[int(np.argmin(errors))], np.array(errors)
+
+
+def test_best_member_picks_the_member_with_the_closest_correlations():
+    rng = np.random.default_rng(7)
+    candidates = rng.random((6, 3 * 8))  # 6 members, 3 attributes, 8 time steps
+    cluster_data, means, repr_values = _cluster_inputs(candidates, 8)
+    expected, errors = _best_member_by_brute_force(cluster_data, means, repr_values)
+    # The members must really differ in fit, or the test would prove nothing.
+    assert np.ptp(errors) > 1e-3
+
+    order = compute_ordering(cluster_data, means, repr_values, "best_member", None)
+    np.testing.assert_array_equal(order, expected)
+
+
+def test_best_member_choice_ignores_column_scaling():
+    """Column weights rescale attributes before the representation runs; the
+    chosen member must not depend on them."""
+    rng = np.random.default_rng(11)
+    candidates = rng.random((7, 3 * 6))
+    cluster_data, means, repr_values = _cluster_inputs(candidates, 6)
+    order = compute_ordering(cluster_data, means, repr_values, "best_member", None)
+
+    factors = np.array([1000.0, 1.0, 1e-3])[:, None]
+    scaled = compute_ordering(
+        cluster_data * factors[:, :, None],
+        np.round(means * factors, 10),
+        repr_values * factors,
+        "best_member",
+        None,
+    )
+    np.testing.assert_array_equal(scaled, order)
+
+
+def test_best_member_with_one_attribute_matches_independent():
+    """A single attribute has nothing to be concurrent with."""
+    candidates = _CANDIDATES[:, :_TS_PER_PERIOD]
+    result = duration_representation(
+        candidates,
+        _CLUSTER_ORDER,
+        True,
+        _TS_PER_PERIOD,
+        concurrency_method="best_member",
+    )
+    expected = duration_representation(
+        candidates,
+        _CLUSTER_ORDER,
+        True,
+        _TS_PER_PERIOD,
+        concurrency_method="independent",
+    )
+    np.testing.assert_array_equal(np.array(result), np.array(expected))
+
+
+def test_best_member_reproduces_a_one_member_cluster():
+    member = np.array([[0.0, 3.0, 0.0, 2.0, 9.0, 4.0, 4.0, 1.0]])
+    result = duration_representation(
+        member, np.array([0]), True, 4, concurrency_method="best_member"
+    )
+    np.testing.assert_array_equal(np.array(result), member)
+
+
+def test_best_member_tolerates_a_constant_attribute():
+    """A constant attribute has no co-variation; it must not break the fit of
+    the others (no division by its zero spread)."""
+    rng = np.random.default_rng(3)
+    candidates = rng.random((5, 3 * 6))
+    candidates[:, 6:12] = 0.25  # the middle attribute is constant
+    result = np.array(
+        duration_representation(
+            candidates,
+            np.zeros(5, dtype=int),
+            True,
+            6,
+            concurrency_method="best_member",
+        )
+    )
+    assert np.isfinite(result).all()
+    np.testing.assert_array_equal(result[0, 6:12], 0.25)
+
+    # The choice is the one the two varying attributes alone would make.
+    varying = np.delete(candidates, np.s_[6:12], axis=1)
+    reduced = np.array(
+        duration_representation(
+            varying, np.zeros(5, dtype=int), True, 6, concurrency_method="best_member"
+        )
+    )
+    np.testing.assert_array_equal(np.delete(result, np.s_[6:12], axis=1), reduced)
 
 
 def _aggregate(raw, concurrency, *, preserve_minmax=False, rescale=False, **rep_kw):
@@ -159,6 +322,61 @@ def test_medoid_improves_concurrency_over_independent():
     )
 
 
+def _pairwise_duration_error(result):
+    """Duration-curve error of every pairwise sum and difference of the
+    range-normalised columns: what a model that adds or subtracts two columns at
+    each time step would see."""
+    span = result.original.max() - result.original.min()
+    original = ((result.original - result.original.min()) / span).to_numpy()
+    aggregated = ((result.reconstructed - result.original.min()) / span).to_numpy()
+    squared = []
+    for i in range(original.shape[1]):
+        for j in range(i + 1, original.shape[1]):
+            for sign in (1.0, -1.0):
+                a = np.sort(original[:, i] + sign * original[:, j])
+                b = np.sort(aggregated[:, i] + sign * aggregated[:, j])
+                squared.append(((a - b) ** 2).mean())
+    return float(np.sqrt(np.mean(squared)))
+
+
+def test_best_member_improves_on_medoid_at_the_same_marginal_error():
+    """Choosing the template period for its joint fit rather than for being
+    central reproduces the co-occurrence of attributes better, and still keeps
+    every attribute's duration curve."""
+    raw = pd.read_csv(TESTDATA_CSV, index_col=0)
+    independent = _aggregate(raw, "independent")
+    medoid = _aggregate(raw, "medoid")
+    best = _aggregate(raw, "best_member")
+
+    np.testing.assert_allclose(
+        best.accuracy.rmse_duration.values,
+        independent.accuracy.rmse_duration.values,
+        rtol=1e-9,
+        atol=1e-12,
+    )
+    assert best.concurrency.correlation_error < medoid.concurrency.correlation_error
+    assert (
+        best.concurrency.rank_correlation_error
+        < medoid.concurrency.rank_correlation_error
+    )
+    assert _pairwise_duration_error(best) < _pairwise_duration_error(medoid)
+    assert _pairwise_duration_error(best) < _pairwise_duration_error(independent)
+
+
+def test_best_member_puts_no_sunshine_where_there_is_never_any():
+    """A template day with a long night has fewer sunny hours than the cluster's
+    duration curve has non-zero values. The surplus must go to dawn and dusk,
+    not to the end of the day."""
+    raw = pd.read_csv(TESTDATA_CSV, index_col=0)
+    best = _aggregate(raw, "best_member")
+
+    original = raw["GHI"].to_numpy().reshape(-1, 24)
+    always_dark = original.max(axis=0) == 0
+    assert always_dark.any()
+    aggregated = best.reconstructed["GHI"].to_numpy().reshape(-1, 24)
+    np.testing.assert_array_equal(aggregated[:, always_dark], 0.0)
+
+
 @pytest.mark.filterwarnings("ignore:The cluster is too small:UserWarning")
 def test_medoid_with_minmax_preserves_envelope_and_integral():
     """medoid + preserve_minmax + rescale stays inside the input envelope and
@@ -174,7 +392,7 @@ def test_medoid_with_minmax_preserves_envelope_and_integral():
 
 
 @pytest.mark.filterwarnings("ignore:The cluster is too small:UserWarning")
-@pytest.mark.parametrize("concurrency", ["independent", "medoid"])
+@pytest.mark.parametrize("concurrency", ["independent", "medoid", "best_member"])
 def test_periodwise_minmax_preserves_integral_without_rescaling(concurrency):
     """Period-wise distribution + min/max preserves the integral on its own
     (even with rescaling off), while still pinning the peaks. Holds for every
@@ -195,6 +413,8 @@ def test_concurrency_validation_errors():
     # concurrency (non-independent) requires scope='local' — caught in config
     with pytest.raises(ValueError, match="scope='local'"):
         Distribution(scope="global", concurrency="medoid")
+    with pytest.raises(ValueError, match="scope='local'"):
+        Distribution(scope="global", concurrency="best_member")
 
     # global scope reaches the algorithm guard for an explicit non-independent
     # method only if config validation is bypassed; verify the reference-name
@@ -204,9 +424,10 @@ def test_concurrency_validation_errors():
 
 
 def test_distribution_config_concurrency_roundtrip():
-    dist = Distribution(concurrency="medoid")
-    assert dist.to_dict()["concurrency"] == "medoid"
-    assert Distribution.from_dict(dist.to_dict()).concurrency == "medoid"
+    for name in ("medoid", "best_member"):
+        dist = Distribution(concurrency=name)
+        assert dist.to_dict()["concurrency"] == name
+        assert Distribution.from_dict(dist.to_dict()).concurrency == name
 
     dist_ref = Distribution(reference_attribute="Load")
     assert dist_ref.to_dict()["reference_attribute"] == "Load"
@@ -251,7 +472,7 @@ def test_reference_attribute_without_strategy_does_not_warn():
         Distribution(concurrency="reference", reference_attribute="Load")
 
 
-@pytest.mark.parametrize("method", ["medoid", "reference"])
+@pytest.mark.parametrize("method", ["medoid", "reference", "best_member"])
 def test_concurrency_rejected_on_segment_representation(method):
     """concurrency / reference_attribute belong on the cluster representation,
     not the segment representation."""
