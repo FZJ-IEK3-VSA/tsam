@@ -36,13 +36,17 @@ segmentation before ``preserve_column_minmax``.
 
 ``--preserve-minmax`` runs every variant with ``preserve_column_minmax=True``;
 compare its ``min_err``, ``max_err`` and ``rmse_duration`` against a run without
-it and against the ``minmax per period`` row.
+it and against the ``minmax per period`` row. ``--minmax-columns Load T`` keeps
+min/max only for the columns whose name ends that way; ``min_err`` and
+``max_err`` then cover those columns only, while the other axes still cover all
+columns and show what the selection spares the rest.
 
 Usage:
     python benchmarks/concurrency_quality.py
     python benchmarks/concurrency_quality.py --datasets testdata --clusters 8 16
     python benchmarks/concurrency_quality.py --no-rescale --csv results.csv
     python benchmarks/concurrency_quality.py --periods 24 --segments 6 12 --preserve-minmax
+    python benchmarks/concurrency_quality.py --periods 24 --segments 6 --minmax-columns Load T
 """
 
 from __future__ import annotations
@@ -124,7 +128,9 @@ def _variants(reference: str) -> dict[str, tuple[object, object]]:
     return variants
 
 
-def _score(result, residual: dict[str, float]) -> dict[str, float]:
+def _score(
+    result, residual: dict[str, float], minmax_columns: list[str] | None = None
+) -> dict[str, float]:
     original, reconstructed = result.original, result.reconstructed
     pairs = combination_accuracy(original, reconstructed)
     resid = combination_accuracy(original, reconstructed, {"residual": residual})
@@ -136,9 +142,12 @@ def _score(result, residual: dict[str, float]) -> dict[str, float]:
     lag1 = chrono.xs("lag1_autocorrelation", axis=1, level="statistic")
     moving = ramps.loc["original"] > 0
     spans = (original.max() - original.min()).replace(0, np.nan)
+    checked = list(original.columns) if minmax_columns is None else minmax_columns
+    min_miss = (reconstructed.min() - original.min()).abs() / spans
+    max_miss = (reconstructed.max() - original.max()).abs() / spans
     return {
-        "min_err": float(((reconstructed.min() - original.min()).abs() / spans).max()),
-        "max_err": float(((reconstructed.max() - original.max()).abs() / spans).max()),
+        "min_err": float(min_miss[checked].max()),
+        "max_err": float(max_miss[checked].max()),
         "integral_err": float(
             (reconstructed.mean() / original.mean().replace(0, np.nan) - 1).abs().max()
         ),
@@ -193,6 +202,12 @@ def main() -> None:
         help="Run with preserve_column_minmax=True",
     )
     parser.add_argument(
+        "--minmax-columns",
+        nargs="+",
+        metavar="SUFFIX",
+        help="Keep min/max only for columns whose name ends with one of these",
+    )
+    parser.add_argument(
         "--no-rescale",
         action="store_true",
         help="Run with preserve_column_means=False",
@@ -205,6 +220,15 @@ def main() -> None:
         path, reference, signs = DATASETS[name]
         data = pd.read_csv(path, index_col=0, parse_dates=True)
         residual = _residual_load(data, signs)
+        minmax_columns = (
+            [
+                column
+                for column in data.columns
+                if str(column).endswith(tuple(args.minmax_columns))
+            ]
+            if args.minmax_columns
+            else None
+        )
         for period in args.periods:
             segment_options: list[int | None] = [None]
             if not args.no_segments:
@@ -235,7 +259,9 @@ def main() -> None:
                                 ),
                                 segments=segments,
                                 preserve_column_means=not args.no_rescale,
-                                preserve_column_minmax=args.preserve_minmax,
+                                preserve_column_minmax=(
+                                    minmax_columns or args.preserve_minmax
+                                ),
                             )
                         seconds = time.perf_counter() - start
                         rows.append(
@@ -245,7 +271,7 @@ def main() -> None:
                                 "segments": n_segments or 0,
                                 "n_clusters": n_clusters,
                                 "variant": label,
-                                **_score(result, residual),
+                                **_score(result, residual, minmax_columns),
                                 "seconds": seconds,
                             }
                         )
