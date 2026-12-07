@@ -34,7 +34,9 @@ from tsam.tuning import find_optimal_combination
 # ---------------------------------------------------------------------------
 
 
-def _pin(values, durations=None, counts=None, holds_min=None, holds_max=None):
+def _pin(
+    values, durations=None, counts=None, holds_min=None, holds_max=None, selected=None
+):
     """Run the kernel on one or more columns that all span ``[0, 1]``."""
     values = np.asarray(values, dtype=float)
     n_clusters, n_steps, n_columns = values.shape
@@ -51,6 +53,7 @@ def _pin(values, durations=None, counts=None, holds_min=None, holds_max=None):
         np.ones(n_columns),
         everywhere if holds_min is None else np.asarray(holds_min, dtype=bool),
         everywhere if holds_max is None else np.asarray(holds_max, dtype=bool),
+        selected,
     )
 
 
@@ -217,6 +220,19 @@ def test_columns_are_independent_of_each_other_and_of_their_order():
     for a in range(values.shape[2]):
         alone, _ = _pin(values[:, :, [a]], durations=durations, counts=counts)
         np.testing.assert_array_equal(alone[:, :, 0], out[:, :, a])
+
+
+def test_unselected_columns_keep_exactly_their_values():
+    rng = np.random.default_rng(3)
+    values = rng.uniform(0.1, 0.9, size=(3, 5, 4))
+    selected = np.array([True, False, True, False])
+
+    everything, _ = _pin(values)
+    out, unresolved = _pin(values, selected=selected)
+
+    assert unresolved == []
+    np.testing.assert_array_equal(out[:, :, ~selected], values[:, :, ~selected])
+    np.testing.assert_array_equal(out[:, :, selected], everything[:, :, selected])
 
 
 def test_input_is_not_modified():
@@ -511,6 +527,13 @@ def test_warns_when_segmentation_would_drop_pinned_minmax(testdata, representati
             {"segments": SegmentConfig(n_segments=6), "preserve_column_minmax": True},
             id="option_on",
         ),
+        pytest.param(
+            {
+                "segments": SegmentConfig(n_segments=6),
+                "preserve_column_minmax": ["Load"],
+            },
+            id="option_on_for_some_columns",
+        ),
         pytest.param({}, id="no_segmentation"),
         pytest.param(
             {"segments": SegmentConfig(n_segments=24)}, id="one_step_per_segment"
@@ -536,7 +559,10 @@ def test_no_warning_without_a_pinning_representation(testdata):
     assert _hints(testdata, segments=SegmentConfig(n_segments=6)) == []
 
 
-def test_tuning_passes_the_option_on(testdata):
+@pytest.mark.parametrize(
+    ("setting", "stored"), [(True, True), (["Load", "T"], ("Load", "T"))]
+)
+def test_tuning_passes_the_option_on(testdata, setting, stored):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         tuned = find_optimal_combination(
@@ -544,8 +570,124 @@ def test_tuning_passes_the_option_on(testdata):
             data_reduction=0.1,
             period_duration=24,
             cluster=ClusterConfig(method="hierarchical"),
-            preserve_column_minmax=True,
+            preserve_column_minmax=setting,
             show_progress=False,
         )
 
-    assert tuned.best_result.clustering.preserve_column_minmax is True
+    assert tuned.best_result.clustering.preserve_column_minmax == stored
+
+
+# ---------------------------------------------------------------------------
+# Column selection
+# ---------------------------------------------------------------------------
+
+
+def _peak_and_other_columns(data):
+    """Load and temperature columns, and everything else."""
+    peak = [c for c in data.columns if c.endswith(("Load", "T"))]
+    return peak, [c for c in data.columns if c not in peak]
+
+
+@pytest.mark.parametrize("dataset", ["testdata", "wide"])
+@pytest.mark.parametrize("n_segments", [None, 6])
+def test_selection_only_touches_the_selected_columns(dataset, n_segments, request):
+    data = request.getfixturevalue(dataset)
+    peak, other = _peak_and_other_columns(data)
+    kwargs = {
+        "n_clusters": 8,
+        "cluster": _CORRELATION,
+        "segments": None
+        if n_segments is None
+        else SegmentConfig(n_segments=n_segments),
+    }
+
+    off = aggregate(data, **kwargs)
+    everything = aggregate(data, preserve_column_minmax=True, **kwargs)
+    chosen = aggregate(data, preserve_column_minmax=peak, **kwargs)
+
+    # The selected columns get exactly what the option gives them on its own
+    # and the others exactly what they have without it: columns do not interact.
+    pd.testing.assert_frame_equal(
+        chosen.reconstructed[peak], everything.reconstructed[peak]
+    )
+    pd.testing.assert_frame_equal(chosen.reconstructed[other], off.reconstructed[other])
+    _assert_series_minmax(chosen, data[peak])
+    np.testing.assert_allclose(
+        chosen.reconstructed.mean(), off.reconstructed.mean(), rtol=1e-9
+    )
+
+
+def test_selection_spares_the_other_columns_the_cost(wide):
+    """Why the selection exists: the unselected columns keep their fit."""
+    peak, other = _peak_and_other_columns(wide)
+    kwargs = {
+        "n_clusters": 8,
+        "cluster": _CORRELATION,
+        "segments": SegmentConfig(n_segments=6),
+    }
+
+    def correlation_error(result):
+        return np.linalg.norm(
+            wide[other].corr().to_numpy()
+            - result.reconstructed[other].corr().to_numpy()
+        )
+
+    everything = aggregate(wide, preserve_column_minmax=True, **kwargs)
+    chosen = aggregate(wide, preserve_column_minmax=peak, **kwargs)
+
+    assert correlation_error(chosen) < 0.6 * correlation_error(everything)
+    assert (
+        chosen.accuracy.rmse_duration[other].mean()
+        < everything.accuracy.rmse_duration[other].mean()
+    )
+
+
+def test_selection_is_validated(testdata):
+    with pytest.raises(TypeError, match="list of column names"):
+        aggregate(testdata, n_clusters=8, preserve_column_minmax="Load")
+    with pytest.raises(TypeError, match="list of column names"):
+        aggregate(testdata, n_clusters=8, preserve_column_minmax=3)
+    with pytest.raises(ValueError, match="not found in data"):
+        aggregate(testdata, n_clusters=8, preserve_column_minmax=["Load", "Price"])
+
+
+def test_empty_selection_is_off(testdata):
+    default = aggregate(testdata, n_clusters=8)
+    empty = aggregate(testdata, n_clusters=8, preserve_column_minmax=[])
+
+    pd.testing.assert_frame_equal(empty.reconstructed, default.reconstructed)
+    assert empty.clustering.preserve_column_minmax is False
+
+
+def test_duplicate_names_count_once(testdata):
+    result = aggregate(testdata, n_clusters=8, preserve_column_minmax=["Load", "Load"])
+
+    assert result.clustering.preserve_column_minmax == ("Load",)
+
+
+def test_stored_result_replays_the_selection(testdata):
+    result = aggregate(
+        testdata,
+        n_clusters=8,
+        cluster=_CORRELATION,
+        segments=SegmentConfig(n_segments=6),
+        preserve_column_minmax=["Load", "T"],
+    )
+
+    stored = json.loads(json.dumps(result.clustering.to_dict()))
+    assert stored["preserve_column_minmax"] == ["Load", "T"]
+    restored = ClusteringResult.from_dict(stored)
+    assert restored.preserve_column_minmax == ("Load", "T")
+
+    replayed = restored.apply(testdata)
+    pd.testing.assert_frame_equal(
+        replayed.reconstructed, result.reconstructed, check_exact=False, rtol=1e-12
+    )
+    _assert_series_minmax(replayed, testdata[["Load", "T"]])
+
+
+def test_stored_selection_needs_its_columns_in_the_new_data(testdata):
+    result = aggregate(testdata, n_clusters=8, preserve_column_minmax=["Load"])
+
+    with pytest.raises(ValueError, match="not found in data"):
+        result.clustering.apply(testdata.drop(columns="Load"))

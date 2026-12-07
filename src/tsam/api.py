@@ -15,6 +15,7 @@ from tsam.config import (
     SegmentConfig,
 )
 from tsam.pipeline import run_pipeline
+from tsam.pipeline.minmax import resolve_minmax_columns
 from tsam.pipeline.types import PipelineConfig
 from tsam.result import AggregationResult
 from tsam.weights import validate_weights
@@ -35,7 +36,7 @@ def aggregate(
     weights: dict[str, float] | None = None,
     preserve_column_means: bool = True,
     rescale_exclude_columns: list[str] | None = None,
-    preserve_column_minmax: bool = False,
+    preserve_column_minmax: bool | list[str] = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
 ) -> AggregationResult:
@@ -82,7 +83,13 @@ def aggregate(
             extreme is written into one time step or segment of a typical
             period whose member periods reach it, and the rest of that typical
             period is shifted so its integral, and with it the column mean,
-            stays the same. Needs at least two segments per period.
+            stays the same. Needs at least two segments per period. ``True``
+            applies it to every column. A list of column names, e.g.
+            ``["load", "temperature"]``, applies it to those columns only and
+            leaves all others exactly as they are without the option; use this
+            when only some columns need their peaks, since writing an extreme
+            into a segment costs a column some of its distribution and of its
+            co-occurrence with other columns.
         round_decimals: Round output values to this many decimal places. If not
             provided, no rounding is applied.
         numerical_tolerance: Tolerance for numerical precision issues. Controls
@@ -168,6 +175,10 @@ def aggregate(
     # Apply defaults
     if cluster is None:
         cluster = ClusterConfig()
+
+    preserve_column_minmax = resolve_minmax_columns(
+        preserve_column_minmax, data.columns
+    )
 
     # Compute n_timesteps_per_period
     if temporal_resolution is not None:

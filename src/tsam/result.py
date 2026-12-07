@@ -706,8 +706,9 @@ class ClusteringResult:
         rescale_exclude_columns: Column names to exclude from rescaling. Useful
             for binary columns.
         preserve_column_minmax: Whether the typical periods must contain each
-            column's series minimum and maximum. `apply()` replays it on the
-            data it is given.
+            column's series minimum and maximum: ``True`` for all columns, or
+            the names of the columns it applies to. `apply()` replays it on
+            the data it is given, which must contain the named columns.
         representation: How to compute typical periods from cluster members.
         segment_representation: How to compute segment values. Only used if
             segmentation is present.
@@ -749,7 +750,7 @@ class ClusteringResult:
     segment_centers: tuple[tuple[int, ...], ...] | None = None
     preserve_column_means: bool = True
     rescale_exclude_columns: tuple[str, ...] | None = None
-    preserve_column_minmax: bool = False
+    preserve_column_minmax: bool | tuple[str, ...] = False
     representation: Representation = "medoid"
     segment_representation: Representation | None = None
     temporal_resolution: float | None = None
@@ -802,7 +803,7 @@ class ClusteringResult:
         extreme_cluster_idx: list[int],
         weights: dict[str, float] | None = None,
         time_index: pd.DatetimeIndex | None = None,
-        preserve_column_minmax: bool = False,
+        preserve_column_minmax: bool | list[str] = False,
     ) -> ClusteringResult:
         """Build a ClusteringResult from pipeline intermediate data."""
         # Get cluster centers
@@ -860,7 +861,9 @@ class ClusteringResult:
             rescale_exclude_columns=tuple(rescale_exclude_columns)
             if rescale_exclude_columns
             else None,
-            preserve_column_minmax=preserve_column_minmax,
+            preserve_column_minmax=preserve_column_minmax
+            if isinstance(preserve_column_minmax, bool)
+            else tuple(preserve_column_minmax),
             representation=representation,
             segment_representation=segment_representation,
             temporal_resolution=temporal_resolution,
@@ -1025,8 +1028,11 @@ class ClusteringResult:
             result["rescale_exclude_columns"] = list(self.rescale_exclude_columns)
         # Written only when set, so results stored before the option existed
         # and results that do not use it serialize exactly as before.
-        if self.preserve_column_minmax:
-            result["preserve_column_minmax"] = True
+        if isinstance(self.preserve_column_minmax, bool):
+            if self.preserve_column_minmax:
+                result["preserve_column_minmax"] = True
+        elif self.preserve_column_minmax:
+            result["preserve_column_minmax"] = list(self.preserve_column_minmax)
         if self.segment_representation is not None:
             result["segment_representation"] = representation_to_dict(
                 self.segment_representation
@@ -1077,7 +1083,12 @@ class ClusteringResult:
         if "rescale_exclude_columns" in data:
             kwargs["rescale_exclude_columns"] = tuple(data["rescale_exclude_columns"])
         if "preserve_column_minmax" in data:
-            kwargs["preserve_column_minmax"] = bool(data["preserve_column_minmax"])
+            stored_minmax = data["preserve_column_minmax"]
+            kwargs["preserve_column_minmax"] = (
+                stored_minmax
+                if isinstance(stored_minmax, bool)
+                else tuple(stored_minmax)
+            )
         if seg_rep_data is not None:
             kwargs["segment_representation"] = representation_from_dict(seg_rep_data)
         if "temporal_resolution" in data:
@@ -1295,6 +1306,7 @@ class ClusteringResult:
         """
         from tsam.api import _build_aggregation_result
         from tsam.pipeline import run_pipeline
+        from tsam.pipeline.minmax import resolve_minmax_columns
         from tsam.pipeline.types import PipelineConfig, PredefParams
 
         reason = self._inexact_transfer_reason()
@@ -1389,7 +1401,9 @@ class ClusteringResult:
             rescale_exclude_columns=list(self.rescale_exclude_columns)
             if self.rescale_exclude_columns
             else None,
-            preserve_column_minmax=self.preserve_column_minmax,
+            preserve_column_minmax=resolve_minmax_columns(
+                self.preserve_column_minmax, data.columns
+            ),
             round_decimals=round_decimals,
             numerical_tolerance=numerical_tolerance,
             temporal_resolution=effective_temporal_resolution,

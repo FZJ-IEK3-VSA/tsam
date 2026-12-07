@@ -33,6 +33,7 @@ def pin_series_minmax(
     series_max: np.ndarray,
     holds_min: np.ndarray,
     holds_max: np.ndarray,
+    selected: np.ndarray | None = None,
 ) -> tuple[np.ndarray, list[tuple[int, str]]]:
     """Put each column's series minimum and maximum into one cell each.
 
@@ -51,7 +52,8 @@ def pin_series_minmax(
 
     A cell that already holds the column's opposite extreme, or that this
     function pinned before, is never chosen and never shifted. Columns are
-    handled independently of each other.
+    handled independently of each other, so a column left out through
+    ``selected`` keeps exactly the values it came with.
 
     Args:
         values: Typical-period values, shape ``(n_clusters, n_steps,
@@ -66,6 +68,8 @@ def pin_series_minmax(
         holds_min: Whether the members of a typical period reach the column's
             series minimum, shape ``(n_clusters, n_columns)``.
         holds_max: Same for the series maximum.
+        selected: Which columns to treat, shape ``(n_columns,)``. ``None``
+            treats all of them.
 
     Returns:
         The adjusted values and the list of ``(column index, "min" | "max")``
@@ -77,6 +81,8 @@ def pin_series_minmax(
     unresolved: list[tuple[int, str]] = []
 
     for a in range(out.shape[2]):
+        if selected is not None and not selected[a]:
+            continue
         lower, upper = float(series_min[a]), float(series_max[a])
         span = upper - lower
         if not span > 0:
@@ -147,6 +153,7 @@ def preserve_column_minmax(
     cluster_order: np.ndarray,
     cluster_counts: dict[int, float],
     n_timesteps_per_period: int,
+    only_columns: Sequence[Hashable] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None]:
     """Make the final typical periods contain every column's series min and max.
 
@@ -166,6 +173,12 @@ def preserve_column_minmax(
     chosen. Everything happens in the unweighted, normalized space, so column
     weights do not influence the choice.
 
+    Writing an extreme into a segment costs that column some of its
+    distribution and of its co-occurrence with other columns, most of all with
+    many columns and few segments. ``only_columns`` limits the stage to the
+    columns whose peaks matter, such as a load or a temperature; every other
+    column comes out exactly as it went in.
+
     Without segmentation the full-resolution typical periods are adjusted.
     With segmentation only the segmented frames are, and
     ``normalized_typical_periods`` is returned as it came in.
@@ -181,6 +194,7 @@ def preserve_column_minmax(
         cluster_order: Final cluster assignment per original period.
         cluster_counts: Occurrence count per cluster id.
         n_timesteps_per_period: Time steps per period.
+        only_columns: Columns to treat. ``None`` treats all of them.
 
     Returns:
         ``(normalized_typical_periods, segmented_df, predicted_segmented_df)``
@@ -198,6 +212,11 @@ def preserve_column_minmax(
     series_min, series_max, holds_min, holds_max = _series_extremes(
         profiles_df, np.asarray(cluster_order), columns, n_clusters
     )
+    selected = (
+        None
+        if only_columns is None
+        else np.array([column in set(only_columns) for column in columns])
+    )
 
     if segmented_df is None or predicted_segmented_df is None:
         values = normalized_typical_periods.to_numpy(dtype=float).reshape(
@@ -205,7 +224,14 @@ def preserve_column_minmax(
         )
         durations = np.ones((n_clusters, n_timesteps_per_period))
         pinned, unresolved = pin_series_minmax(
-            values, durations, counts, series_min, series_max, holds_min, holds_max
+            values,
+            durations,
+            counts,
+            series_min,
+            series_max,
+            holds_min,
+            holds_max,
+            selected,
         )
         _warn_unresolved(unresolved, columns)
         adjusted = pd.DataFrame(
@@ -226,7 +252,14 @@ def preserve_column_minmax(
         n_clusters, n_segments, len(columns)
     )
     pinned, unresolved = pin_series_minmax(
-        values, durations, counts, series_min, series_max, holds_min, holds_max
+        values,
+        durations,
+        counts,
+        series_min,
+        series_max,
+        holds_min,
+        holds_max,
+        selected,
     )
     _warn_unresolved(unresolved, columns)
 
@@ -247,6 +280,47 @@ def preserve_column_minmax(
             columns=predicted_segmented_df.columns,
         ),
     )
+
+
+def resolve_minmax_columns(
+    preserve_column_minmax: bool | Sequence[str],
+    columns: pd.Index,
+) -> bool | list[str]:
+    """Validate the ``preserve_column_minmax`` setting against the data.
+
+    Args:
+        preserve_column_minmax: ``True`` / ``False`` for all or no columns, or
+            the names of the columns whose series min and max must be kept.
+        columns: Column names of the input data.
+
+    Returns:
+        ``True``, ``False``, or the selected column names without duplicates.
+        An empty selection is ``False``.
+
+    Raises:
+        TypeError: If the setting is a single string or not a collection. A
+            bare string would otherwise be read letter by letter.
+        ValueError: If a selected column is not in the data.
+    """
+    if isinstance(preserve_column_minmax, bool):
+        return preserve_column_minmax
+    if isinstance(preserve_column_minmax, str):
+        raise TypeError(
+            "preserve_column_minmax must be True, False or a list of column "
+            f"names, got the string {preserve_column_minmax!r}. Pass "
+            f"[{preserve_column_minmax!r}] to select that one column."
+        )
+    try:
+        selected = list(dict.fromkeys(preserve_column_minmax))
+    except TypeError:
+        raise TypeError(
+            "preserve_column_minmax must be True, False or a list of column "
+            f"names, got {type(preserve_column_minmax).__name__}."
+        ) from None
+    missing = [column for column in selected if column not in columns]
+    if missing:
+        raise ValueError(f"preserve_column_minmax columns not found in data: {missing}")
+    return selected or False
 
 
 def _series_extremes(

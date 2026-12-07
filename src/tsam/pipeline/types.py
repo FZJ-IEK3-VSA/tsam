@@ -65,7 +65,8 @@ class PipelineConfig:
             the original column means.
         rescale_exclude_columns: Columns to skip during rescaling.
         preserve_column_minmax: Whether the final typical periods must contain
-            each column's series minimum and maximum.
+            each column's series minimum and maximum: ``True`` for all columns,
+            or the names of the columns it applies to.
         round_decimals: Number of decimals to round outputs to, if set.
         numerical_tolerance: Tolerance for the output bounds check.
         temporal_resolution: Time resolution of one timestep, if provided.
@@ -80,7 +81,7 @@ class PipelineConfig:
     segments: SegmentConfig | None = None
     rescale_cluster_periods: bool = True
     rescale_exclude_columns: list[str] | None = None
-    preserve_column_minmax: bool = False
+    preserve_column_minmax: bool | list[str] = False
     round_decimals: int | None = None
     numerical_tolerance: float = 1e-13
     temporal_resolution: float | None = None

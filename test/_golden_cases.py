@@ -748,6 +748,16 @@ _NEW_KWARGS: dict[str, dict] = {
         "segments": SegmentConfig(n_segments=6),
         "preserve_column_minmax": True,
     },
+    "distribution_correlation_segmentation_preserve_minmax_columns": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="correlation"),
+        ),
+        "segments": SegmentConfig(n_segments=6),
+        "preserve_column_minmax": ["Load", "T"],
+    },
     "segmentation_preserve_minmax": {
         "n_clusters": 8,
         "period_duration": 24,
@@ -1222,6 +1232,9 @@ _META: dict[str, dict] = {
         "max_timesteps": None,
         "rtol": 1e-10,
     },
+    "distribution_correlation_segmentation_preserve_minmax_columns": (
+        _DETERMINISTIC_TESTDATA
+    ),
     "segmentation_preserve_minmax": _DETERMINISTIC_TESTDATA,
     "extremes_segmentation_preserve_minmax": _DETERMINISTIC_TESTDATA,
     "weighted_segmentation_preserve_minmax": _DETERMINISTIC_TESTDATA,

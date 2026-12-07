@@ -129,7 +129,8 @@ min/max preservation the phase only unweights and counts. Orchestrated by
   column's series minimum and maximum into one time step or segment of a typical
   period whose members reach it, and shift the rest of that period so its
   integral stays the same. Last on purpose: segmentation averages neighbouring
-  timesteps and would otherwise remove a single-step peak again. →
+  timesteps and would otherwise remove a single-step peak again. Given a list of
+  column names it treats only those and leaves every other column untouched. →
   [`preserve_column_minmax`][tsam.pipeline.minmax.preserve_column_minmax]
 
 **Milestone →**

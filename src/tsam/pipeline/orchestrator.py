@@ -601,7 +601,8 @@ def refine_representatives(
       [`preserve_column_minmax`][tsam.pipeline.minmax.preserve_column_minmax])*
       — write each column's series minimum and maximum into one cell of the
       final typical periods and keep that period's integral. Runs last, so
-      neither rescaling nor the averaging inside segments can undo it.
+      neither rescaling nor the averaging inside segments can undo it. Can be
+      limited to selected columns; the others are left untouched.
 
     Note:
         The representatives come from ``cluster_candidates``; ``build_result``
@@ -731,6 +732,11 @@ def refine_representatives(
             cluster_order=cluster_order,
             cluster_counts=cluster_counts,
             n_timesteps_per_period=cfg.n_timesteps_per_period,
+            only_columns=(
+                None
+                if cfg.preserve_column_minmax is True
+                else cfg.preserve_column_minmax
+            ),
         )
 
     return RefinedRepresentatives(

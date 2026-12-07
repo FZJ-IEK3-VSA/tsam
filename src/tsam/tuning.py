@@ -44,7 +44,7 @@ class _AggregateOpts(TypedDict):
     extremes: ExtremeConfig | None
     weights: dict[str, float] | None
     preserve_column_means: bool
-    preserve_column_minmax: bool
+    preserve_column_minmax: bool | list[str]
     round_decimals: int | None
     numerical_tolerance: float
 
@@ -488,7 +488,7 @@ def find_optimal_combination(
     extremes: ExtremeConfig | None = None,
     weights: dict[str, float] | None = None,
     preserve_column_means: bool = True,
-    preserve_column_minmax: bool = False,
+    preserve_column_minmax: bool | list[str] = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
     show_progress: bool = True,
@@ -518,7 +518,8 @@ def find_optimal_combination(
         preserve_column_means: Whether to rescale results to preserve original
             column means.
         preserve_column_minmax: Whether every tested aggregation must contain
-            each column's series minimum and maximum (see `aggregate`).
+            each column's series minimum and maximum: ``True`` for all columns
+            or a list of column names (see `aggregate`).
         round_decimals: Round results to this many decimal places.
         numerical_tolerance: Numerical tolerance for floating-point comparisons.
         show_progress: Show progress bar during search.
@@ -660,7 +661,7 @@ def find_pareto_front(
     extremes: ExtremeConfig | None = None,
     weights: dict[str, float] | None = None,
     preserve_column_means: bool = True,
-    preserve_column_minmax: bool = False,
+    preserve_column_minmax: bool | list[str] = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
     show_progress: bool = True,
@@ -694,7 +695,8 @@ def find_pareto_front(
         preserve_column_means: Whether to rescale results to preserve original
             column means.
         preserve_column_minmax: Whether every tested aggregation must contain
-            each column's series minimum and maximum (see `aggregate`).
+            each column's series minimum and maximum: ``True`` for all columns
+            or a list of column names (see `aggregate`).
         round_decimals: Round results to this many decimal places.
         numerical_tolerance: Numerical tolerance for floating-point comparisons.
         show_progress: Show progress bar.
