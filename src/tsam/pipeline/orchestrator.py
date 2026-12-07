@@ -4,7 +4,7 @@
 explicit input and output: `prepare_data`, `cluster_candidates`,
 `refine_representatives`, `build_result`. The individual stages they call live
 in the sibling modules (normalize, periods, clustering, extremes, rescale,
-segmentation, accuracy).
+segmentation, minmax, accuracy).
 
 The phases are drawn along what a caller can switch off: preparing and
 clustering always happen, every optional adjustment lives in
@@ -30,6 +30,7 @@ from tsam.pipeline.clustering import (
     use_predefined_assignments,
 )
 from tsam.pipeline.extremes import add_extreme_periods
+from tsam.pipeline.minmax import preserve_column_minmax
 from tsam.pipeline.normalize import denormalize, normalize
 from tsam.pipeline.periods import add_period_sum_features, unstack_to_periods
 from tsam.pipeline.rescale import rescale_representatives
@@ -576,8 +577,8 @@ def refine_representatives(
     [`RefinedRepresentatives`][tsam.pipeline.types.RefinedRepresentatives] —
     the final typical periods, still normalized. Every stage that can change
     *which* periods are represented or *what* they contain lives here, and each
-    one is optional; with no extremes, no rescaling and no segmentation this
-    phase only unweights and counts. In order:
+    one is optional; with no extremes, no rescaling, no segmentation and no
+    min/max preservation this phase only unweights and counts. In order:
 
     - **Add extremes** *(optional,
       [`add_extreme_periods`][tsam.pipeline.extremes.add_extreme_periods])* —
@@ -596,6 +597,11 @@ def refine_representatives(
       — merge adjacent timesteps within each period into fewer segments. Runs
       in weighted space again, so that high-weight columns have more say in
       where the segment boundaries fall; the weights come back out afterwards.
+    - **Preserve min/max** *(optional,
+      [`preserve_column_minmax`][tsam.pipeline.minmax.preserve_column_minmax])*
+      — write each column's series minimum and maximum into one cell of the
+      final typical periods and keep that period's integral. Runs last, so
+      neither rescaling nor the averaging inside segments can undo it.
 
     Note:
         The representatives come from ``cluster_candidates``; ``build_result``
@@ -711,6 +717,22 @@ def refine_representatives(
         segmented_df = _remove_weights_df(segmented_df, weights)
         predicted_segmented_df = _remove_weights_df(predicted_segmented_df, weights)
 
+    # Series min/max last: nothing after this point changes the values again.
+    if cfg.preserve_column_minmax:
+        (
+            normalized_typical_periods,
+            segmented_df,
+            predicted_segmented_df,
+        ) = preserve_column_minmax(
+            normalized_typical_periods,
+            segmented_df,
+            predicted_segmented_df,
+            profiles_df=period_profiles.profiles_dataframe,
+            cluster_order=cluster_order,
+            cluster_counts=cluster_counts,
+            n_timesteps_per_period=cfg.n_timesteps_per_period,
+        )
+
     return RefinedRepresentatives(
         normalized_typical_periods=normalized_typical_periods,
         cluster_order=cluster_order,
@@ -813,6 +835,7 @@ def build_result(
         segment_config=cfg.segments,
         rescale_cluster_periods=cfg.rescale_cluster_periods,
         rescale_exclude_columns=cfg.rescale_exclude_columns or [],
+        preserve_column_minmax=cfg.preserve_column_minmax,
         extreme_cluster_idx=refined.extreme_cluster_idx,
         weights=cfg.weights,
         time_index=input_time_index,
@@ -849,7 +872,8 @@ def run_pipeline(
     2. [`cluster_candidates`][tsam.pipeline.orchestrator.cluster_candidates] —
        group the periods and pick a representative for each.
     3. [`refine_representatives`][tsam.pipeline.orchestrator.refine_representatives]
-       — the optional adjustments: extremes, rescaling, segmentation.
+       — the optional adjustments: extremes, rescaling, segmentation,
+       min/max preservation.
     4. [`build_result`][tsam.pipeline.orchestrator.build_result] — denormalize,
        reconstruct, and pack the `ClusteringResult` and `PipelineResult`.
 

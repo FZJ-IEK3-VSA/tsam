@@ -728,6 +728,49 @@ _NEW_KWARGS: dict[str, dict] = {
         "cluster": ClusterConfig(method="hierarchical"),
         "round_decimals": 0,
     },
+    # --- preserve_column_minmax: series min/max kept in the final periods ---
+    "distribution_correlation_preserve_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="correlation"),
+        ),
+        "preserve_column_minmax": True,
+    },
+    "distribution_correlation_segmentation_preserve_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="correlation"),
+        ),
+        "segments": SegmentConfig(n_segments=6),
+        "preserve_column_minmax": True,
+    },
+    "segmentation_preserve_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(method="hierarchical"),
+        "segments": SegmentConfig(n_segments=8),
+        "preserve_column_minmax": True,
+    },
+    "extremes_segmentation_preserve_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(method="hierarchical"),
+        "extremes": ExtremeConfig(method="append", max_value=["Load"]),
+        "segments": SegmentConfig(n_segments=6),
+        "preserve_column_minmax": True,
+    },
+    "weighted_segmentation_preserve_minmax": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(method="hierarchical"),
+        "weights": {"Load": 2.0, "GHI": 1.0, "T": 1.0, "Wind": 1.0},
+        "segments": SegmentConfig(n_segments=8),
+        "preserve_column_minmax": True,
+    },
 }
 
 # Metadata shared by the axis-completion cases, which are all pinned on a
@@ -1170,6 +1213,18 @@ _META: dict[str, dict] = {
     "single_cluster": _DETERMINISTIC_TESTDATA,
     "many_clusters": _DETERMINISTIC_TESTDATA,
     "round_zero": _DETERMINISTIC_TESTDATA,
+    "distribution_correlation_preserve_minmax": _DETERMINISTIC_TESTDATA,
+    # The target case also runs on the 12-column dataset: many columns with
+    # few segments is where several extremes compete for the same segments.
+    "distribution_correlation_segmentation_preserve_minmax": {
+        "seed": None,
+        "only_datasets": ["testdata", "wide"],
+        "max_timesteps": None,
+        "rtol": 1e-10,
+    },
+    "segmentation_preserve_minmax": _DETERMINISTIC_TESTDATA,
+    "extremes_segmentation_preserve_minmax": _DETERMINISTIC_TESTDATA,
+    "weighted_segmentation_preserve_minmax": _DETERMINISTIC_TESTDATA,
     "hierarchical_weighted_no_rescale": {
         "seed": None,
         "only_datasets": ["testdata"],

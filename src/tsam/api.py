@@ -34,6 +34,7 @@ def aggregate(
     weights: dict[str, float] | None = None,
     preserve_column_means: bool = True,
     rescale_exclude_columns: list[str] | None = None,
+    preserve_column_minmax: bool = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
 ) -> AggregationResult:
@@ -73,6 +74,14 @@ def aggregate(
             ``preserve_column_means`` is True. Useful for binary/indicator
             columns (0/1 values) that should not be rescaled. If None,
             all columns are rescaled.
+        preserve_column_minmax: Make the typical periods contain each column's
+            minimum and maximum of the whole series, for example the annual
+            peak load. Applied last, after rescaling and segmentation, so it
+            also holds when segments average neighbouring time steps. Each
+            extreme is written into one time step or segment of a typical
+            period whose member periods reach it, and the rest of that typical
+            period is shifted so its integral, and with it the column mean,
+            stays the same. Needs at least two segments per period.
         round_decimals: Round output values to this many decimal places. If not
             provided, no rounding is applied.
         numerical_tolerance: Tolerance for numerical precision issues. Controls
@@ -227,6 +236,7 @@ def aggregate(
         segments=segments,
         rescale_cluster_periods=preserve_column_means,
         rescale_exclude_columns=rescale_exclude_columns,
+        preserve_column_minmax=preserve_column_minmax,
         round_decimals=round_decimals,
         numerical_tolerance=numerical_tolerance,
         temporal_resolution=temporal_resolution,

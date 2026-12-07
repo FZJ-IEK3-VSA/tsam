@@ -705,6 +705,9 @@ class ClusteringResult:
             original data means.
         rescale_exclude_columns: Column names to exclude from rescaling. Useful
             for binary columns.
+        preserve_column_minmax: Whether the typical periods must contain each
+            column's series minimum and maximum. `apply()` replays it on the
+            data it is given.
         representation: How to compute typical periods from cluster members.
         segment_representation: How to compute segment values. Only used if
             segmentation is present.
@@ -746,6 +749,7 @@ class ClusteringResult:
     segment_centers: tuple[tuple[int, ...], ...] | None = None
     preserve_column_means: bool = True
     rescale_exclude_columns: tuple[str, ...] | None = None
+    preserve_column_minmax: bool = False
     representation: Representation = "medoid"
     segment_representation: Representation | None = None
     temporal_resolution: float | None = None
@@ -798,6 +802,7 @@ class ClusteringResult:
         extreme_cluster_idx: list[int],
         weights: dict[str, float] | None = None,
         time_index: pd.DatetimeIndex | None = None,
+        preserve_column_minmax: bool = False,
     ) -> ClusteringResult:
         """Build a ClusteringResult from pipeline intermediate data."""
         # Get cluster centers
@@ -855,6 +860,7 @@ class ClusteringResult:
             rescale_exclude_columns=tuple(rescale_exclude_columns)
             if rescale_exclude_columns
             else None,
+            preserve_column_minmax=preserve_column_minmax,
             representation=representation,
             segment_representation=segment_representation,
             temporal_resolution=temporal_resolution,
@@ -1017,6 +1023,10 @@ class ClusteringResult:
             result["segment_centers"] = [list(s) for s in self.segment_centers]
         if self.rescale_exclude_columns is not None:
             result["rescale_exclude_columns"] = list(self.rescale_exclude_columns)
+        # Written only when set, so results stored before the option existed
+        # and results that do not use it serialize exactly as before.
+        if self.preserve_column_minmax:
+            result["preserve_column_minmax"] = True
         if self.segment_representation is not None:
             result["segment_representation"] = representation_to_dict(
                 self.segment_representation
@@ -1066,6 +1076,8 @@ class ClusteringResult:
             kwargs["segment_centers"] = tuple(tuple(s) for s in data["segment_centers"])
         if "rescale_exclude_columns" in data:
             kwargs["rescale_exclude_columns"] = tuple(data["rescale_exclude_columns"])
+        if "preserve_column_minmax" in data:
+            kwargs["preserve_column_minmax"] = bool(data["preserve_column_minmax"])
         if seg_rep_data is not None:
             kwargs["segment_representation"] = representation_from_dict(seg_rep_data)
         if "temporal_resolution" in data:
@@ -1377,6 +1389,7 @@ class ClusteringResult:
             rescale_exclude_columns=list(self.rescale_exclude_columns)
             if self.rescale_exclude_columns
             else None,
+            preserve_column_minmax=self.preserve_column_minmax,
             round_decimals=round_decimals,
             numerical_tolerance=numerical_tolerance,
             temporal_resolution=effective_temporal_resolution,

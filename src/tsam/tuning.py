@@ -44,6 +44,7 @@ class _AggregateOpts(TypedDict):
     extremes: ExtremeConfig | None
     weights: dict[str, float] | None
     preserve_column_means: bool
+    preserve_column_minmax: bool
     round_decimals: int | None
     numerical_tolerance: float
 
@@ -94,6 +95,7 @@ def _test_single_config_file(
             extremes=extremes,
             weights=opts.get("weights"),
             preserve_column_means=opts["preserve_column_means"],
+            preserve_column_minmax=opts["preserve_column_minmax"],
             round_decimals=opts["round_decimals"],
             numerical_tolerance=opts["numerical_tolerance"],
         )
@@ -156,6 +158,7 @@ def _parallel_context(
         ),
         "weights": aggregate_opts["weights"],
         "preserve_column_means": aggregate_opts["preserve_column_means"],
+        "preserve_column_minmax": aggregate_opts["preserve_column_minmax"],
         "round_decimals": aggregate_opts["round_decimals"],
         "numerical_tolerance": aggregate_opts["numerical_tolerance"],
     }
@@ -236,6 +239,7 @@ def _test_configs(
                     extremes=aggregate_opts["extremes"],
                     weights=aggregate_opts["weights"],
                     preserve_column_means=aggregate_opts["preserve_column_means"],
+                    preserve_column_minmax=aggregate_opts["preserve_column_minmax"],
                     round_decimals=aggregate_opts["round_decimals"],
                     numerical_tolerance=aggregate_opts["numerical_tolerance"],
                 )
@@ -484,6 +488,7 @@ def find_optimal_combination(
     extremes: ExtremeConfig | None = None,
     weights: dict[str, float] | None = None,
     preserve_column_means: bool = True,
+    preserve_column_minmax: bool = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
     show_progress: bool = True,
@@ -512,6 +517,8 @@ def find_optimal_combination(
         weights: Per-column weights that influence all pipeline stages.
         preserve_column_means: Whether to rescale results to preserve original
             column means.
+        preserve_column_minmax: Whether every tested aggregation must contain
+            each column's series minimum and maximum (see `aggregate`).
         round_decimals: Round results to this many decimal places.
         numerical_tolerance: Numerical tolerance for floating-point comparisons.
         show_progress: Show progress bar during search.
@@ -593,6 +600,7 @@ def find_optimal_combination(
         "extremes": extremes,
         "weights": weights,
         "preserve_column_means": preserve_column_means,
+        "preserve_column_minmax": preserve_column_minmax,
         "round_decimals": round_decimals,
         "numerical_tolerance": numerical_tolerance,
     }
@@ -652,6 +660,7 @@ def find_pareto_front(
     extremes: ExtremeConfig | None = None,
     weights: dict[str, float] | None = None,
     preserve_column_means: bool = True,
+    preserve_column_minmax: bool = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
     show_progress: bool = True,
@@ -684,6 +693,8 @@ def find_pareto_front(
         weights: Per-column weights that influence all pipeline stages.
         preserve_column_means: Whether to rescale results to preserve original
             column means.
+        preserve_column_minmax: Whether every tested aggregation must contain
+            each column's series minimum and maximum (see `aggregate`).
         round_decimals: Round results to this many decimal places.
         numerical_tolerance: Numerical tolerance for floating-point comparisons.
         show_progress: Show progress bar.
@@ -749,6 +760,7 @@ def find_pareto_front(
         "extremes": extremes,
         "weights": weights,
         "preserve_column_means": preserve_column_means,
+        "preserve_column_minmax": preserve_column_minmax,
         "round_decimals": round_decimals,
         "numerical_tolerance": numerical_tolerance,
     }

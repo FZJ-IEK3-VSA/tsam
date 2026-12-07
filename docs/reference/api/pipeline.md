@@ -31,6 +31,8 @@ The pure transforms each phase calls, one module per concern.
     options: { show_root_heading: true, show_root_toc_entry: false, heading_level: 3 }
 ::: tsam.pipeline.segmentation
     options: { show_root_heading: true, show_root_toc_entry: false, heading_level: 3 }
+::: tsam.pipeline.minmax
+    options: { show_root_heading: true, show_root_toc_entry: false, heading_level: 3 }
 ::: tsam.pipeline.accuracy
     options: { show_root_heading: true, show_root_toc_entry: false, heading_level: 3 }
 

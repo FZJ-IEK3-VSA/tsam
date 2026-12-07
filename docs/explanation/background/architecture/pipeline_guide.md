@@ -5,7 +5,8 @@ hands off to `run_pipeline()`, which runs the aggregation in **four phases**:
 
 1. **Prepare data** — normalize the input and reshape it into clustering candidates.
 2. **Cluster** — group the periods and pick a representative for each.
-3. **Refine** — the optional adjustments: extremes, rescaling, segmentation.
+3. **Refine** — the optional adjustments: extremes, rescaling, segmentation,
+   min/max preservation.
 4. **Build the result** — denormalize, rebuild the series, pack the result object.
 
 Phases 2 and 3 are split along what is mandatory and what is not: phase 2 is
@@ -108,9 +109,9 @@ representatives, cluster order, and center indices.
 ## Phase 3 — Refine
 
 Applies everything that can still change *which* periods are represented or
-*what* they contain (step 4, plus optional `4a` / `4b` / `4c`). Every stage here
-is switchable; with no extremes, no rescaling and no segmentation the phase only
-unweights and counts. Orchestrated by
+*what* they contain (step 4, plus optional `4a` / `4b` / `4c` / `4d`). Every
+stage here is switchable; with no extremes, no rescaling, no segmentation and no
+min/max preservation the phase only unweights and counts. Orchestrated by
 [`refine_representatives`][tsam.pipeline.orchestrator.refine_representatives].
 
 - **4a · Add extremes** *(optional, [`ExtremeConfig`][tsam.config.ExtremeConfig])*
@@ -124,6 +125,12 @@ unweights and counts. Orchestrated by
 - **4c · Segment** *(optional, [`SegmentConfig`][tsam.config.SegmentConfig])* —
   merge adjacent timesteps within each period into fewer segments. →
   [`segment_typical_periods`][tsam.pipeline.segmentation.segment_typical_periods]
+- **4d · Preserve min/max** *(optional, `preserve_column_minmax`)* — write each
+  column's series minimum and maximum into one time step or segment of a typical
+  period whose members reach it, and shift the rest of that period so its
+  integral stays the same. Last on purpose: segmentation averages neighbouring
+  timesteps and would otherwise remove a single-step peak again. →
+  [`preserve_column_minmax`][tsam.pipeline.minmax.preserve_column_minmax]
 
 **Milestone →**
 [`RefinedRepresentatives`][tsam.pipeline.types.RefinedRepresentatives] — the
@@ -183,6 +190,7 @@ above link straight into it). The source-tree module map is below.
     | `pipeline/extremes.py` | Inject extreme-value periods into the cluster set. |
     | `pipeline/rescale.py` | Adjust representatives so column means match the original. |
     | `pipeline/segmentation.py` | Merge adjacent timesteps within a typical period. |
+    | `pipeline/minmax.py` | Keep each column's series minimum and maximum in the final typical periods. |
     | `pipeline/accuracy.py` | Reconstruct the full series and compute accuracy metrics. |
     | `pipeline/types.py` | Internal dataclasses: `PipelineConfig`, the phase milestones, `PipelineResult`. |
     | `algorithms/clustering.py` · `algorithms/representations.py` | Clustering dispatch — to scikit-learn or the `algorithms/` k-medoids/k-maxoids solvers — and representative computation (shared by clustering and segmentation). |
