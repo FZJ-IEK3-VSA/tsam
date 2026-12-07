@@ -288,17 +288,19 @@ def test_series_minmax_and_integral_are_kept(dataset, n_segments, request):
 
 def test_segmentation_alone_loses_the_extremes(testdata):
     """The situation the option exists for."""
-    plain, pinned = _run_pair(
-        testdata,
-        n_clusters=8,
-        cluster=ClusterConfig(
+    kwargs = {
+        "n_clusters": 8,
+        "cluster": ClusterConfig(
             method="hierarchical",
             representation=Distribution(
                 concurrency="correlation", preserve_minmax=True
             ),
         ),
-        segments=SegmentConfig(n_segments=6),
-    )
+        "segments": SegmentConfig(n_segments=6),
+    }
+    with pytest.warns(UserWarning, match="preserve_column_minmax=True"):
+        plain = aggregate(testdata, **kwargs)
+    pinned = aggregate(testdata, preserve_column_minmax=True, **kwargs)
 
     span = testdata.max() - testdata.min()
     shortfall = (testdata.max() - plain.reconstructed.max()) / span
@@ -476,6 +478,62 @@ def test_result_stored_before_the_option_existed_still_loads(testdata):
     assert "preserve_column_minmax" not in stored
 
     assert ClusteringResult.from_dict(stored).preserve_column_minmax is False
+
+
+_PINNING = Distribution(preserve_minmax=True)
+_HINT = "preserve_column_minmax=True"
+
+
+def _hints(testdata, **kwargs):
+    """Warnings of one run that point the caller to the option."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        aggregate(testdata.iloc[: 28 * 24], n_clusters=4, **kwargs)
+    return [w for w in caught if _HINT in str(w.message)]
+
+
+@pytest.mark.parametrize("representation", [_PINNING, "distribution_minmax"])
+def test_warns_when_segmentation_would_drop_pinned_minmax(testdata, representation):
+    hints = _hints(
+        testdata,
+        cluster=ClusterConfig(method="hierarchical", representation=representation),
+        segments=SegmentConfig(n_segments=6),
+    )
+
+    assert len(hints) == 1
+    assert issubclass(hints[0].category, UserWarning)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param(
+            {"segments": SegmentConfig(n_segments=6), "preserve_column_minmax": True},
+            id="option_on",
+        ),
+        pytest.param({}, id="no_segmentation"),
+        pytest.param(
+            {"segments": SegmentConfig(n_segments=24)}, id="one_step_per_segment"
+        ),
+        pytest.param(
+            {
+                "segments": SegmentConfig(
+                    n_segments=6,
+                    representation=Distribution(scope="global", preserve_minmax=True),
+                )
+            },
+            id="segments_keep_period_minmax",
+        ),
+    ],
+)
+def test_no_warning_when_minmax_is_not_at_risk(testdata, kwargs):
+    cluster = ClusterConfig(method="hierarchical", representation=_PINNING)
+
+    assert _hints(testdata, cluster=cluster, **kwargs) == []
+
+
+def test_no_warning_without_a_pinning_representation(testdata):
+    assert _hints(testdata, segments=SegmentConfig(n_segments=6)) == []
 
 
 def test_tuning_passes_the_option_on(testdata):

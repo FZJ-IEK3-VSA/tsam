@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, cast
 
 import pandas as pd
@@ -209,6 +210,34 @@ def aggregate(
                 "attribute (one time step), so there is no within-period time "
                 "axis left to order. Set them on the cluster representation "
                 "instead — the ordering is applied before segmentation."
+            )
+
+        # A min/max pinned by the cluster representation sits on single time
+        # steps, and the segment mean averages it away again. Say so rather
+        # than return typical periods that silently lack the values.
+        cluster_rep = cluster.get_representation()
+        pins_minmax = cluster_rep == "distribution_minmax" or (
+            isinstance(cluster_rep, Distribution) and cluster_rep.preserve_minmax
+        )
+        segments_keep_minmax = (
+            isinstance(seg_rep, Distribution)
+            and seg_rep.scope == "global"
+            and seg_rep.preserve_minmax
+        )
+        if (
+            pins_minmax
+            and not preserve_column_minmax
+            and not segments_keep_minmax
+            and segments.n_segments < n_timesteps_per_period
+        ):
+            warnings.warn(
+                "The cluster representation preserves min/max values, but "
+                "segmentation averages neighbouring time steps and does not "
+                "keep them. Pass preserve_column_minmax=True to keep each "
+                "column's minimum and maximum of the whole series in the "
+                "segmented typical periods.",
+                UserWarning,
+                stacklevel=2,
             )
 
     # Validate extreme columns exist in data
