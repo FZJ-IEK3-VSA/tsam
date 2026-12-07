@@ -19,17 +19,30 @@ rather than on one number:
 - ``ramp_ratio``: mean absolute step inside periods, aggregated over original
   (1.0 means the typical periods change as fast as the real ones).
 - ``lag1``: correlation between neighbouring time steps inside periods.
+- ``min_err`` / ``max_err``: how far the aggregated series misses a column's
+  minimum / maximum, largest value over the columns.
+- ``integral_err``: largest relative deviation of a column mean. A period length
+  that does not divide the series leaves a small value here in every variant,
+  because the last period is padded.
 
 All errors are relative to the range of the column or combination; lower is
 better except ``ramp_ratio`` and ``lag1``, where closer to the original is
-better. Besides the ordering strategies the table carries three baselines:
-``Distribution(scope="global")`` and the plain ``mean`` and ``medoid``
-representations.
+better. Besides the ordering strategies the table carries four baselines:
+``Distribution(scope="global")``, the plain ``mean`` and ``medoid``
+representations, and ``minmax per period``: the ``correlation`` ordering with
+every cluster's min/max pinned and, when segmented, a global-scope distribution
+as segment representation, which was the only way to keep min/max through
+segmentation before ``preserve_column_minmax``.
+
+``--preserve-minmax`` runs every variant with ``preserve_column_minmax=True``;
+compare its ``min_err``, ``max_err`` and ``rmse_duration`` against a run without
+it and against the ``minmax per period`` row.
 
 Usage:
     python benchmarks/concurrency_quality.py
     python benchmarks/concurrency_quality.py --datasets testdata --clusters 8 16
     python benchmarks/concurrency_quality.py --no-rescale --csv results.csv
+    python benchmarks/concurrency_quality.py --periods 24 --segments 6 12 --preserve-minmax
 """
 
 from __future__ import annotations
@@ -73,6 +86,9 @@ METRICS = [
     "rmse",
     "ramp_ratio",
     "lag1",
+    "min_err",
+    "max_err",
+    "integral_err",
     "seconds",
 ]
 
@@ -88,15 +104,23 @@ def _residual_load(data: pd.DataFrame, signs: dict[str, float]) -> dict[str, flo
     return weights
 
 
-def _variants(reference: str) -> dict[str, object]:
-    """Representations to compare: every ordering strategy plus baselines."""
-    variants: dict[str, object] = {}
+def _variants(reference: str) -> dict[str, tuple[object, object]]:
+    """Cluster and segment representation of every variant to compare.
+
+    Every ordering strategy plus the baselines; all but one use the default
+    ``mean`` segments.
+    """
+    variants: dict[str, tuple[object, object]] = {}
     for method in CONCURRENCY_METHODS:
         kwargs = {"reference_attribute": reference} if method == "reference" else {}
-        variants[method] = Distribution(concurrency=method, **kwargs)
-    variants["global scope"] = Distribution(scope="global")
-    variants["mean repr."] = "mean"
-    variants["medoid repr."] = "medoid"
+        variants[method] = (Distribution(concurrency=method, **kwargs), "mean")
+    variants["global scope"] = (Distribution(scope="global"), "mean")
+    variants["mean repr."] = ("mean", "mean")
+    variants["medoid repr."] = ("medoid", "mean")
+    variants["minmax per period"] = (
+        Distribution(concurrency="correlation", preserve_minmax=True),
+        Distribution(scope="global", preserve_minmax=True),
+    )
     return variants
 
 
@@ -111,7 +135,13 @@ def _score(result, residual: dict[str, float]) -> dict[str, float]:
     ramps = chrono.xs("mean_abs_ramp", axis=1, level="statistic")
     lag1 = chrono.xs("lag1_autocorrelation", axis=1, level="statistic")
     moving = ramps.loc["original"] > 0
+    spans = (original.max() - original.min()).replace(0, np.nan)
     return {
+        "min_err": float(((reconstructed.min() - original.min()).abs() / spans).max()),
+        "max_err": float(((reconstructed.max() - original.max()).abs() / spans).max()),
+        "integral_err": float(
+            (reconstructed.mean() / original.mean().replace(0, np.nan) - 1).abs().max()
+        ),
         "rmse_duration": float(result.accuracy.weighted_rmse_duration),
         "corr_err": result.concurrency.correlation_error,
         "rank_corr_err": result.concurrency.rank_correlation_error,
@@ -152,6 +182,17 @@ def main() -> None:
         help="Skip the segmented runs (one segment per four time steps)",
     )
     parser.add_argument(
+        "--segments",
+        nargs="+",
+        type=int,
+        help="Segment counts to run instead of one segment per four time steps",
+    )
+    parser.add_argument(
+        "--preserve-minmax",
+        action="store_true",
+        help="Run with preserve_column_minmax=True",
+    )
+    parser.add_argument(
         "--no-rescale",
         action="store_true",
         help="Run with preserve_column_means=False",
@@ -165,14 +206,21 @@ def main() -> None:
         data = pd.read_csv(path, index_col=0, parse_dates=True)
         residual = _residual_load(data, signs)
         for period in args.periods:
-            segment_options = [None] if args.no_segments else [None, period // 4]
+            segment_options: list[int | None] = [None]
+            if not args.no_segments:
+                segment_options += args.segments or [period // 4]
             for n_segments in segment_options:
                 for n_clusters in args.clusters:
-                    for label, representation in _variants(reference).items():
+                    for label, (representation, segment_representation) in _variants(
+                        reference
+                    ).items():
                         segments = (
                             None
                             if n_segments is None
-                            else SegmentConfig(n_segments=n_segments)
+                            else SegmentConfig(
+                                n_segments=n_segments,
+                                representation=segment_representation,
+                            )
                         )
                         start = time.perf_counter()
                         with warnings.catch_warnings():
@@ -187,6 +235,7 @@ def main() -> None:
                                 ),
                                 segments=segments,
                                 preserve_column_means=not args.no_rescale,
+                                preserve_column_minmax=args.preserve_minmax,
                             )
                         seconds = time.perf_counter() - start
                         rows.append(
