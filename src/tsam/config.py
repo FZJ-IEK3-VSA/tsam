@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # Type aliases for clarity
 ClusterMethodName = Literal[
@@ -218,6 +221,23 @@ class Distribution:
             Only valid with ``scope="local"``. If None, resolves to
             ``"reference"`` when ``reference_attribute`` is given, otherwise
             ``"independent"``.
+        mean_columns: Columns that keep a time course instead of a duration
+            curve: their typical period is the mean of the cluster's periods,
+            time step by time step. This gives the lowest time-step error a
+            cluster can have and keeps the integral, but it flattens the
+            course and narrows the range of values. Use it for columns where
+            the value at each moment matters more than which values occur.
+        medoid_columns: Columns that keep the course of one real period of the
+            cluster: the member closest to all others, judged on these columns
+            only. All columns listed here take the same period, so they stay
+            exactly as they occurred together. Slightly more time-step error
+            than ``mean_columns``, but the swings within a period are real.
+
+            Both lists only apply with ``scope="local"`` and only to a cluster
+            representation. Every column not listed keeps the distribution
+            representation unchanged. With ``concurrency="best_member"`` or
+            ``"correlation"`` the other columns are ordered to fit these fixed
+            courses as well; the other strategies ignore them.
 
     Note:
         When used as a segment representation (``SegmentConfig.representation``),
@@ -235,8 +255,33 @@ class Distribution:
     preserve_minmax: bool = False
     reference_attribute: str | None = None
     concurrency: ConcurrencyMethod | None = None
+    mean_columns: Sequence[str] = ()
+    medoid_columns: Sequence[str] = ()
 
     def __post_init__(self) -> None:
+        for name in ("mean_columns", "medoid_columns"):
+            columns = getattr(self, name)
+            if isinstance(columns, str):
+                raise TypeError(
+                    f"{name} must be a list of column names, got the string "
+                    f"{columns!r}. Pass [{columns!r}] to select that one column."
+                )
+            # frozen dataclass: store a tuple so the object stays hashable.
+            object.__setattr__(self, name, tuple(dict.fromkeys(columns)))
+        both = [col for col in self.mean_columns if col in self.medoid_columns]
+        if both:
+            raise ValueError(
+                f"Columns {both} are listed in both mean_columns and "
+                "medoid_columns. A column follows one course, so list it in one "
+                "of the two."
+            )
+        if (self.mean_columns or self.medoid_columns) and self.scope not in (
+            "local",
+            "cluster",
+        ):
+            raise ValueError(
+                "mean_columns / medoid_columns are only supported with scope='local'."
+            )
         if self.concurrency is not None and self.concurrency not in CONCURRENCY_METHODS:
             raise ValueError(
                 f"Unknown concurrency method {self.concurrency!r}. "
@@ -291,6 +336,10 @@ class Distribution:
             result["reference_attribute"] = self.reference_attribute
         if self.concurrency is not None:
             result["concurrency"] = self.concurrency
+        if self.mean_columns:
+            result["mean_columns"] = list(self.mean_columns)
+        if self.medoid_columns:
+            result["medoid_columns"] = list(self.medoid_columns)
         return result
 
     @classmethod
@@ -301,6 +350,8 @@ class Distribution:
             preserve_minmax=data.get("preserve_minmax", False),
             reference_attribute=data.get("reference_attribute"),
             concurrency=data.get("concurrency"),
+            mean_columns=data.get("mean_columns", ()),
+            medoid_columns=data.get("medoid_columns", ()),
         )
 
 
@@ -652,6 +703,15 @@ class SegmentConfig:
         # Note: Upper bound validation (n_segments <= timesteps_per_period)
         # is performed in api.aggregate() when period_duration is known.
         _reject_minmax_mean_string(self.representation)
+        if isinstance(self.representation, Distribution) and (
+            self.representation.mean_columns or self.representation.medoid_columns
+        ):
+            raise ValueError(
+                "mean_columns / medoid_columns are not supported for segment "
+                "representations: a segment holds a single value per column, so "
+                "there is no course to keep. Set them on the cluster "
+                "representation instead."
+            )
         if (
             isinstance(self.representation, Distribution)
             and self.representation.preserve_minmax

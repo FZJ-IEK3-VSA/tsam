@@ -290,12 +290,18 @@ def _build_representation_dict(
     columns: pd.Index,
     cluster_representation: str | Distribution | MinMaxMean | None,
 ) -> dict[str, str]:
-    """Build the representation dict (mean/min/max per column) from config.
+    """Build the per-column representation dict from config.
 
-    Columns the configuration does not mention keep their ``"mean"`` default.
-    A `MinMaxMean` cannot list the same column as both min and max — that is
-    rejected when the configuration is built — so the two loops below can never
-    disagree about a column.
+    For a `MinMaxMean` it says mean/min/max per column; columns the
+    configuration does not mention keep their ``"mean"`` default. A `MinMaxMean`
+    cannot list the same column as both min and max — that is rejected when the
+    configuration is built — so the two loops below can never disagree about a
+    column.
+
+    For a `Distribution` that gives some columns a time course
+    (``mean_columns`` / ``medoid_columns``) it says ``"mean"`` or ``"medoid"``
+    for those and ``"distribution"`` for all others. Any other representation
+    leaves the dict at its default, and nothing reads it.
 
     Raises:
         ValueError: If the configuration names a column that is not in the data.
@@ -319,6 +325,29 @@ def _build_representation_dict(
             representation_dict[col] = "max"
         for col in cluster_representation.min_columns:
             representation_dict[col] = "min"
+    elif isinstance(cluster_representation, Distribution) and (
+        cluster_representation.mean_columns or cluster_representation.medoid_columns
+    ):
+        # Columns that keep a time course; every other column is marked as a
+        # plain distribution column so the two cannot be confused.
+        unknown = [
+            col
+            for col in (
+                *cluster_representation.mean_columns,
+                *cluster_representation.medoid_columns,
+            )
+            if col not in representation_dict
+        ]
+        if unknown:
+            raise ValueError(
+                f"Distribution names columns {unknown} in mean_columns / "
+                f"medoid_columns that are not in the data {list(columns)}."
+            )
+        representation_dict = dict.fromkeys(columns, "distribution")
+        for col in cluster_representation.mean_columns:
+            representation_dict[col] = "mean"
+        for col in cluster_representation.medoid_columns:
+            representation_dict[col] = "medoid"
     return representation_dict
 
 

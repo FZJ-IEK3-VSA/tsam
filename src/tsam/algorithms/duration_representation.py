@@ -6,8 +6,10 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics.pairwise import euclidean_distances
 
 from tsam.algorithms.concurrency import compute_ordering
+from tsam.algorithms.selection import deterministic_argmin
 from tsam.commons import bounded_water_fill
 from tsam.options import options
 
@@ -28,6 +30,7 @@ def duration_representation(
     represent_min_max: bool = False,
     concurrency_method: str | None = None,
     reference_attribute_idx: int | None = None,
+    course_attributes: dict[int, str] | None = None,
 ) -> list[np.ndarray]:
     """Represent each cluster by a duration curve fitted per attribute.
 
@@ -55,6 +58,15 @@ def duration_representation(
             given, otherwise ``"independent"``.
         reference_attribute_idx: Attribute index required by the ``"reference"``
             concurrency strategy; ignored otherwise.
+        course_attributes: Attributes that keep a time course instead of a
+            duration curve, as attribute index → ``"mean"`` (the mean of the
+            cluster members, time step by time step) or ``"medoid"`` (the
+            course of the member closest to all others, judged on the
+            ``"medoid"`` attributes together, so they all come from the same
+            real period). All other attributes are represented as before; the
+            ``"best_member"`` and ``"correlation"`` strategies order them to
+            pair well with these courses too. Only supported with
+            ``distribution_period_wise=True``.
 
     Returns:
         The cluster centers as rows of time steps × attributes.
@@ -106,22 +118,32 @@ def duration_representation(
                 )
 
             means = np.round(cluster_data.mean(axis=1), 10)
+            courses = _course_profiles(cluster_data, course_attributes)
             order = compute_ordering(
                 cluster_data,
                 means,
                 repr_values,
                 concurrency_method,
                 reference_attribute_idx,
+                courses or None,
             )
             rows = np.arange(n_attrs)[:, None]
             final_repr = np.empty_like(repr_values)
             final_repr[rows, order] = repr_values
+            for a, course in courses.items():
+                final_repr[a] = course
 
             cluster_centers.append(final_repr.ravel())
 
         return cluster_centers
 
     else:
+        if course_attributes:
+            raise ValueError(
+                "Attributes that keep a time course (mean_columns / "
+                "medoid_columns) are only supported with "
+                "distribution_period_wise=True (scope='local')."
+            )
         if concurrency_method is not None and concurrency_method != "independent":
             raise ValueError(
                 "A concurrency-preserving duration representation "
@@ -197,6 +219,45 @@ def duration_representation(
         # rearrange so that rows are the cluster centers and columns are time steps x attributes
         stacked = np.array(pd.concat(cluster_centers_list, axis=1))
         return list(stacked)
+
+
+def _course_profiles(
+    cluster_data: np.ndarray,
+    course_attributes: dict[int, str] | None,
+) -> dict[int, np.ndarray]:
+    """The time course of every attribute that is not given a duration curve.
+
+    Args:
+        cluster_data: Cluster members, shape ``(n_attrs, n_cands, n_timesteps)``.
+        course_attributes: Attribute index → ``"mean"`` or ``"medoid"``.
+
+    Returns:
+        Attribute index → course of shape ``(n_timesteps,)``. A ``"mean"``
+        attribute gets the mean over the members. All ``"medoid"`` attributes
+        get the course of one and the same member: the one with the smallest
+        summed Euclidean distance to the other members over those attributes.
+    """
+    if not course_attributes:
+        return {}
+    unknown = set(course_attributes.values()) - {"mean", "medoid"}
+    if unknown:
+        raise ValueError(
+            f"Unknown course {sorted(unknown)}; expected 'mean' or 'medoid'."
+        )
+
+    courses: dict[int, np.ndarray] = {}
+    medoid_attrs = [a for a, kind in course_attributes.items() if kind == "medoid"]
+    if medoid_attrs:
+        # (n_cands, n_medoid_attrs * n_timesteps): each row one member period.
+        members = cluster_data[medoid_attrs].transpose(1, 0, 2)
+        members = members.reshape(members.shape[0], -1)
+        medoid = deterministic_argmin(euclidean_distances(members).sum(axis=0))
+        for a in medoid_attrs:
+            courses[a] = cluster_data[a, medoid].copy()
+    for a, kind in course_attributes.items():
+        if kind == "mean":
+            courses[a] = cluster_data[a].mean(axis=0)
+    return courses
 
 
 def _pin_min_max_preserve_sum(

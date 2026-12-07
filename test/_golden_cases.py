@@ -728,6 +728,40 @@ _NEW_KWARGS: dict[str, dict] = {
         "cluster": ClusterConfig(method="hierarchical"),
         "round_decimals": 0,
     },
+    # --- Distribution with columns that keep a time course ---
+    "distribution_correlation_mean_columns": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="correlation", mean_columns=["Wind"]
+            ),
+        ),
+    },
+    "distribution_correlation_medoid_columns": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="correlation", medoid_columns=["Wind", "T"]
+            ),
+        ),
+    },
+    "distribution_correlation_courses_segmentation": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="correlation",
+                mean_columns=["Wind"],
+                medoid_columns=["T"],
+            ),
+        ),
+        "segments": SegmentConfig(n_segments=6),
+    },
     # --- preserve_column_minmax: series min/max kept in the final periods ---
     "distribution_correlation_preserve_minmax": {
         "n_clusters": 8,
@@ -1223,6 +1257,9 @@ _META: dict[str, dict] = {
     "single_cluster": _DETERMINISTIC_TESTDATA,
     "many_clusters": _DETERMINISTIC_TESTDATA,
     "round_zero": _DETERMINISTIC_TESTDATA,
+    "distribution_correlation_mean_columns": _DETERMINISTIC_TESTDATA,
+    "distribution_correlation_medoid_columns": _DETERMINISTIC_TESTDATA,
+    "distribution_correlation_courses_segmentation": _DETERMINISTIC_TESTDATA,
     "distribution_correlation_preserve_minmax": _DETERMINISTIC_TESTDATA,
     # The target case also runs on the 12-column dataset: many columns with
     # few segments is where several extremes compete for the same segments.

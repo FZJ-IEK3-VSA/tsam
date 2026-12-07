@@ -176,6 +176,7 @@ def _member_candidates(
     cluster_data: np.ndarray,
     means: np.ndarray,
     repr_values: np.ndarray,
+    fixed_profiles: dict[int, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The typical period each member would produce as the timing template.
 
@@ -186,6 +187,11 @@ def _member_candidates(
     built on them is independent of column weights and scaling. All candidates
     share the same duration curves and hence the same variances, which leaves
     the pairing of values as the only thing that separates them.
+
+    An attribute in ``fixed_profiles`` does not take its typical period from a
+    duration curve at all: its course is given. Every member's candidate then
+    holds that same course for it, so the attribute cannot be re-ordered, but
+    the others are still judged on how well they pair with it.
 
     Returns:
         ``orders``, the rank order per attribute and member, shape
@@ -215,6 +221,8 @@ def _member_candidates(
     standardised = (pooled - centre[:, None]) / scale[:, None]
     target = standardised @ standardised.T / pooled.shape[1]
     z = (candidates - centre[:, None, None]) / scale[:, None, None]
+    for a, profile in (fixed_profiles or {}).items():
+        z[a] = (profile - centre[a]) / scale[a]
     return orders, z, target
 
 
@@ -243,6 +251,7 @@ def _best_member(
     means: np.ndarray,
     repr_values: np.ndarray,
     reference_attribute_idx: int | None,
+    fixed_profiles: dict[int, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Order every attribute by the ranks of the best-fitting cluster member.
 
@@ -255,12 +264,17 @@ def _best_member(
 
     A single-attribute cluster has nothing to pair and is ordered like
     ``independent``; a one-member cluster is reproduced as that member.
+
+    Attributes in ``fixed_profiles`` keep the given course; the member is then
+    also chosen for how well the other attributes pair with those courses.
     """
     n_attrs, n_cands, _ = cluster_data.shape
     if n_attrs < 2:
         return _independent(cluster_data, means, repr_values, reference_attribute_idx)
 
-    orders, z, target = _member_candidates(cluster_data, means, repr_values)
+    orders, z, target = _member_candidates(
+        cluster_data, means, repr_values, fixed_profiles
+    )
     if n_cands == 1:
         return np.asarray(orders[:, 0, :])
     return np.asarray(orders[:, _closest_member(z, target), :])
@@ -277,6 +291,7 @@ def _correlation(
     means: np.ndarray,
     repr_values: np.ndarray,
     reference_attribute_idx: int | None,
+    fixed_profiles: dict[int, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Order each attribute by a real member's ranks, chosen jointly per attribute.
 
@@ -295,12 +310,19 @@ def _correlation(
 
     A single-attribute cluster has nothing to pair and is ordered like
     ``independent``; a one-member cluster is reproduced as that member.
+
+    Attributes in ``fixed_profiles`` keep the given course. All their
+    candidates are that one course, so no change of member ever improves them
+    and the search leaves them alone, while every other attribute is fitted to
+    them like to any other attribute.
     """
     n_attrs, n_cands, n_timesteps = cluster_data.shape
     if n_attrs < 2:
         return _independent(cluster_data, means, repr_values, reference_attribute_idx)
 
-    orders, z, target = _member_candidates(cluster_data, means, repr_values)
+    orders, z, target = _member_candidates(
+        cluster_data, means, repr_values, fixed_profiles
+    )
     if n_cands == 1:
         return np.asarray(orders[:, 0, :])
 
@@ -352,6 +374,14 @@ _STRATEGIES: dict[str, _Strategy] = {
 #: The ordering strategies supported by the distribution representation.
 CONCURRENCY_METHODS: tuple[str, ...] = tuple(_STRATEGIES)
 
+# Strategies that fit the pairing of attributes and can therefore take
+# attributes with a given course into account. The others order every
+# attribute from its own or a shared template and have no use for them.
+_FIT_STRATEGIES: dict[str, Callable[..., np.ndarray]] = {
+    "best_member": _best_member,
+    "correlation": _correlation,
+}
+
 
 def compute_ordering(
     cluster_data: np.ndarray,
@@ -359,6 +389,7 @@ def compute_ordering(
     repr_values: np.ndarray,
     method: str | None,
     reference_attribute_idx: int | None,
+    fixed_profiles: dict[int, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Derive the per-attribute time-axis ordering for one cluster.
 
@@ -373,6 +404,12 @@ def compute_ordering(
             ``"independent"``.
         reference_attribute_idx: Attribute index used by the ``"reference"``
             strategy; ignored otherwise.
+        fixed_profiles: Course per attribute index, shape ``(n_timesteps,)``,
+            for attributes whose typical period is given rather than built
+            from a duration curve. ``"best_member"`` and ``"correlation"`` order
+            the other attributes to pair well with these courses too; the other
+            strategies ignore them. The order returned for such an attribute
+            is not used by the caller.
 
     Returns:
         The ordering array of shape ``(n_attrs, n_timesteps)``.
@@ -386,4 +423,8 @@ def compute_ordering(
             f"Unknown concurrency method {method!r}. "
             f"Expected one of {CONCURRENCY_METHODS}."
         ) from None
+    if fixed_profiles and method in _FIT_STRATEGIES:
+        return _FIT_STRATEGIES[method](
+            cluster_data, means, repr_values, reference_attribute_idx, fixed_profiles
+        )
     return strategy(cluster_data, means, repr_values, reference_attribute_idx)

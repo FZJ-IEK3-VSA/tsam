@@ -73,6 +73,20 @@ def representations(
     # --- Dispatch on Representation objects first ---
     if isinstance(representation_method, Distribution):
         period_wise = representation_method.scope == "local"
+        # Columns that keep a time course are named in the config and arrive
+        # here by position, through the per-column dict in attribute order.
+        course_attributes: dict[int, str] | None = None
+        if representation_method.mean_columns or representation_method.medoid_columns:
+            if representation_dict is None:
+                raise ValueError(
+                    "mean_columns / medoid_columns need the per-column "
+                    "representation dict to locate their columns."
+                )
+            course_attributes = {
+                position: course
+                for position, course in enumerate(representation_dict.values())
+                if course in ("mean", "medoid")
+            }
         cluster_centers = duration_representation(
             candidates,
             cluster_order,
@@ -81,6 +95,7 @@ def representations(
             represent_min_max=representation_method.preserve_minmax,
             concurrency_method=representation_method.concurrency,
             reference_attribute_idx=reference_attribute_idx,
+            course_attributes=course_attributes,
         )
         return cluster_centers, cluster_center_indices
 
