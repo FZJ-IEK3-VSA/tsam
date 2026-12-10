@@ -47,6 +47,7 @@ Usage:
     python benchmarks/concurrency_quality.py --no-rescale --csv results.csv
     python benchmarks/concurrency_quality.py --periods 24 --segments 6 12 --preserve-minmax
     python benchmarks/concurrency_quality.py --periods 24 --segments 6 --minmax-columns Load T
+    python benchmarks/concurrency_quality.py --datasets testdata --clusters 8 16 --periods 24 --with-price
 """
 
 from __future__ import annotations
@@ -97,6 +98,15 @@ METRICS = [
 ]
 
 
+PRICE_METRICS = [
+    "solar_mv_pct",
+    "wind_mv_pct",
+    "load_mv_pct",
+    "price_spread",
+    "scarcity_pct",
+]
+
+
 def _residual_load(data: pd.DataFrame, signs: dict[str, float]) -> dict[str, float]:
     """Load minus solar minus wind, each column divided by its own range."""
     spans = data.max() - data.min()
@@ -108,7 +118,80 @@ def _residual_load(data: pd.DataFrame, signs: dict[str, float]) -> dict[str, flo
     return weights
 
 
-def _variants(reference: str) -> dict[str, tuple[object, object]]:
+def _append_synthetic_price(data: pd.DataFrame) -> pd.DataFrame:
+    """Append a deterministic residual-load + scarcity-spike price column."""
+    spans = (data.max() - data.min()).replace(0, 1.0)
+    norm = (data - data.min()) / spans
+    load_cols = [c for c in data.columns if str(c).endswith("Load")]
+    ghi_cols = [c for c in data.columns if str(c).endswith("GHI")]
+    wind_cols = [c for c in data.columns if str(c).endswith("Wind")]
+    x = (
+        norm[load_cols].mean(axis=1).to_numpy()
+        - 0.6 * norm[ghi_cols].mean(axis=1).to_numpy()
+        - 0.5 * norm[wind_cols].mean(axis=1).to_numpy()
+    )
+    q95 = float(np.quantile(x, 0.95))
+    rng = np.random.default_rng(0)
+    eps = np.zeros(len(data))
+    shocks = rng.normal(0.0, 5.0, size=len(data))
+    for step in range(1, len(data)):
+        eps[step] = 0.7 * eps[step - 1] + shocks[step]
+    out = data.copy()
+    out["Price"] = 40.0 + 80.0 * x + 150.0 * np.maximum(x - q95, 0.0) + eps
+    return out
+
+
+def _price_scores(
+    original: pd.DataFrame,
+    reconstructed: pd.DataFrame,
+    residual: dict[str, float],
+    n_timesteps_per_period: int,
+) -> dict[str, float]:
+    """Market-value (day-ahead), daily spread (intraday), and scarcity errors."""
+    p_orig = original["Price"].to_numpy(dtype=float)
+    p_rec = reconstructed["Price"].to_numpy(dtype=float)
+
+    def _mv_err(suffix: str) -> float:
+        cols = [c for c in original.columns if str(c).endswith(suffix)]
+        if not cols:
+            return float("nan")
+        q_orig = original[cols].sum(axis=1).to_numpy(dtype=float)
+        q_rec = reconstructed[cols].sum(axis=1).to_numpy(dtype=float)
+        denom = float((p_orig * q_orig).sum())
+        if denom == 0.0:
+            return float("nan")
+        return abs(float((p_rec * q_rec).sum()) / denom - 1.0) * 100.0
+
+    n_whole = (len(p_orig) // n_timesteps_per_period) * n_timesteps_per_period
+    orig_periods = p_orig[:n_whole].reshape(-1, n_timesteps_per_period)
+    rec_periods = p_rec[:n_whole].reshape(-1, n_timesteps_per_period)
+    orig_spread = float((orig_periods.max(axis=1) - orig_periods.min(axis=1)).mean())
+    rec_spread = float((rec_periods.max(axis=1) - rec_periods.min(axis=1)).mean())
+
+    rl_orig = sum(original[c].to_numpy(dtype=float) * w for c, w in residual.items())
+    rl_rec = sum(
+        reconstructed[c].to_numpy(dtype=float) * w for c, w in residual.items()
+    )
+    tail = int(0.95 * len(p_orig))
+    scarc_orig = float(np.sort(p_orig * rl_orig)[tail:].mean())
+    scarc_rec = float(np.sort(p_rec * rl_rec)[tail:].mean())
+
+    return {
+        "solar_mv_pct": _mv_err("GHI"),
+        "wind_mv_pct": _mv_err("Wind"),
+        "load_mv_pct": _mv_err("Load"),
+        "price_spread": rec_spread / orig_spread if orig_spread > 0 else float("nan"),
+        "scarcity_pct": (
+            abs(scarc_rec / scarc_orig - 1.0) * 100.0
+            if scarc_orig != 0.0
+            else float("nan")
+        ),
+    }
+
+
+def _variants(
+    reference: str, with_price: bool = False
+) -> dict[str, tuple[object, object]]:
     """Cluster and segment representation of every variant to compare.
 
     Every ordering strategy plus the baselines; all but one use the default
@@ -118,6 +201,15 @@ def _variants(reference: str) -> dict[str, tuple[object, object]]:
     for method in CONCURRENCY_METHODS:
         kwargs = {"reference_attribute": reference} if method == "reference" else {}
         variants[method] = (Distribution(concurrency=method, **kwargs), "mean")
+    if with_price:
+        variants["corr + mean Price"] = (
+            Distribution(concurrency="correlation", mean_columns=["Price"]),
+            "mean",
+        )
+        variants["corr + medoid Price"] = (
+            Distribution(concurrency="correlation", medoid_columns=["Price"]),
+            "mean",
+        )
     variants["global scope"] = (Distribution(scope="global"), "mean")
     variants["mean repr."] = ("mean", "mean")
     variants["medoid repr."] = ("medoid", "mean")
@@ -129,7 +221,10 @@ def _variants(reference: str) -> dict[str, tuple[object, object]]:
 
 
 def _score(
-    result, residual: dict[str, float], minmax_columns: list[str] | None = None
+    result,
+    residual: dict[str, float],
+    minmax_columns: list[str] | None = None,
+    with_price: bool = False,
 ) -> dict[str, float]:
     original, reconstructed = result.original, result.reconstructed
     pairs = combination_accuracy(original, reconstructed)
@@ -162,6 +257,13 @@ def _score(
             (ramps.loc["aggregated"][moving] / ramps.loc["original"][moving]).mean()
         ),
         "lag1": float(lag1.loc["aggregated"].mean()),
+        **(
+            _price_scores(
+                original, reconstructed, residual, result.n_timesteps_per_period
+            )
+            if with_price
+            else {}
+        ),
     }
 
 
@@ -208,6 +310,11 @@ def main() -> None:
         help="Keep min/max only for columns whose name ends with one of these",
     )
     parser.add_argument(
+        "--with-price",
+        action="store_true",
+        help="Append a synthetic price column and report market-value, spread, and scarcity metrics",
+    )
+    parser.add_argument(
         "--no-rescale",
         action="store_true",
         help="Run with preserve_column_means=False",
@@ -219,6 +326,8 @@ def main() -> None:
     for name in args.datasets:
         path, reference, signs = DATASETS[name]
         data = pd.read_csv(path, index_col=0, parse_dates=True)
+        if args.with_price:
+            data = _append_synthetic_price(data)
         residual = _residual_load(data, signs)
         minmax_columns = (
             [
@@ -236,7 +345,7 @@ def main() -> None:
             for n_segments in segment_options:
                 for n_clusters in args.clusters:
                     for label, (representation, segment_representation) in _variants(
-                        reference
+                        reference, with_price=args.with_price
                     ).items():
                         segments = (
                             None
@@ -271,7 +380,12 @@ def main() -> None:
                                 "segments": n_segments or 0,
                                 "n_clusters": n_clusters,
                                 "variant": label,
-                                **_score(result, residual, minmax_columns),
+                                **_score(
+                                    result,
+                                    residual,
+                                    minmax_columns,
+                                    with_price=args.with_price,
+                                ),
                                 "seconds": seconds,
                             }
                         )
@@ -280,6 +394,9 @@ def main() -> None:
     pd.set_option("display.width", 250)
     pd.set_option("display.float_format", lambda value: f"{value:8.4f}")
     order = list(dict.fromkeys(table["variant"]))
+    shown_metrics = (
+        METRICS[:-1] + PRICE_METRICS + [METRICS[-1]] if args.with_price else METRICS
+    )
     for (name, period, n_segments), block in table.groupby(
         ["dataset", "period_h", "segments"], sort=False
     ):
@@ -287,7 +404,7 @@ def main() -> None:
             f"{n_segments} segments" if n_segments else "no segmentation"
         )
         print(f"\n=== {title}: mean over cluster counts {args.clusters} ===")
-        print(block.groupby("variant")[METRICS].mean().loc[order].to_string())
+        print(block.groupby("variant")[shown_metrics].mean().loc[order].to_string())
 
     if args.csv is not None:
         table.to_csv(args.csv, index=False)
