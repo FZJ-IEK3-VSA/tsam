@@ -76,16 +76,20 @@ def representations(
         # Columns that keep a time course are named in the config and arrive
         # here by position, through the per-column dict in attribute order.
         course_attributes: dict[int, str] | None = None
-        if representation_method.mean_columns or representation_method.medoid_columns:
+        if (
+            representation_method.mean_columns
+            or representation_method.medoid_columns
+            or representation_method.fitted_columns
+        ):
             if representation_dict is None:
                 raise ValueError(
-                    "mean_columns / medoid_columns need the per-column "
-                    "representation dict to locate their columns."
+                    "mean_columns / medoid_columns / fitted_columns need the "
+                    "per-column representation dict to locate their columns."
                 )
             course_attributes = {
                 position: course
                 for position, course in enumerate(representation_dict.values())
-                if course in ("mean", "medoid")
+                if course in ("mean", "medoid", "fitted")
             }
         cluster_centers = duration_representation(
             candidates,

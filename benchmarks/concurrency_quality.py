@@ -210,6 +210,14 @@ def _variants(
             Distribution(concurrency="correlation", medoid_columns=["Price"]),
             "mean",
         )
+        variants["corr + fitted Price"] = (
+            Distribution(concurrency="correlation", fitted_columns=["Price"]),
+            "mean",
+        )
+        variants["bal + fitted Price"] = (
+            Distribution(concurrency="balanced", fitted_columns=["Price"]),
+            "mean",
+        )
     variants["global scope"] = (Distribution(scope="global"), "mean")
     variants["mean repr."] = ("mean", "mean")
     variants["medoid repr."] = ("medoid", "mean")

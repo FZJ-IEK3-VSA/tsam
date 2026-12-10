@@ -239,12 +239,22 @@ class Distribution:
             only. All columns listed here take the same period, so they stay
             exactly as they occurred together. Slightly more time-step error
             than ``mean_columns``, but the swings within a period are real.
+        fitted_columns: Columns that keep the course of a real period of the
+            cluster chosen by the co-occurrence fit rather than by centrality.
+            With ``concurrency="best_member"``, ``"correlation"`` or
+            ``"balanced"``, each listed column takes the real member period
+            whose trajectory best reproduces the cluster's cross-column
+            correlations while staying close to the cluster mean level — useful
+            for price series where ``price * generation`` market values and
+            realistic intra-period spreads both matter. With non-fitting
+            strategies, falls back to the medoid period of these columns.
 
-            Both lists only apply with ``scope="local"`` and only to a cluster
-            representation. Every column not listed keeps the distribution
-            representation unchanged. With ``concurrency="best_member"``,
-            ``"correlation"`` or ``"balanced"`` the other columns are ordered to
-            fit these fixed courses as well; the other strategies ignore them.
+            All three lists only apply with ``scope="local"`` and only to a
+            cluster representation. Every column not listed keeps the
+            distribution representation unchanged. With
+            ``concurrency="best_member"``, ``"correlation"`` or ``"balanced"``
+            the other columns are ordered to fit these courses as well; the
+            other strategies ignore them.
 
     Note:
         When used as a segment representation (``SegmentConfig.representation``),
@@ -264,9 +274,11 @@ class Distribution:
     concurrency: ConcurrencyMethod | None = None
     mean_columns: Sequence[str] = ()
     medoid_columns: Sequence[str] = ()
+    fitted_columns: Sequence[str] = ()
 
     def __post_init__(self) -> None:
-        for name in ("mean_columns", "medoid_columns"):
+        course_fields = ("mean_columns", "medoid_columns", "fitted_columns")
+        for name in course_fields:
             columns = getattr(self, name)
             if isinstance(columns, str):
                 raise TypeError(
@@ -275,19 +287,26 @@ class Distribution:
                 )
             # frozen dataclass: store a tuple so the object stays hashable.
             object.__setattr__(self, name, tuple(dict.fromkeys(columns)))
-        both = [col for col in self.mean_columns if col in self.medoid_columns]
-        if both:
-            raise ValueError(
-                f"Columns {both} are listed in both mean_columns and "
-                "medoid_columns. A column follows one course, so list it in one "
-                "of the two."
-            )
-        if (self.mean_columns or self.medoid_columns) and self.scope not in (
+        for idx, first in enumerate(course_fields):
+            first_cols = getattr(self, first)
+            for second in course_fields[idx + 1 :]:
+                second_cols = getattr(self, second)
+                both = [col for col in first_cols if col in second_cols]
+                if both:
+                    raise ValueError(
+                        f"Columns {both} are listed in both {first} and "
+                        f"{second}. A column follows one course, so list it in "
+                        "only one course option."
+                    )
+        if (
+            self.mean_columns or self.medoid_columns or self.fitted_columns
+        ) and self.scope not in (
             "local",
             "cluster",
         ):
             raise ValueError(
-                "mean_columns / medoid_columns are only supported with scope='local'."
+                "mean_columns / medoid_columns / fitted_columns are only "
+                "supported with scope='local'."
             )
         if self.concurrency is not None and self.concurrency not in CONCURRENCY_METHODS:
             raise ValueError(
@@ -347,6 +366,8 @@ class Distribution:
             result["mean_columns"] = list(self.mean_columns)
         if self.medoid_columns:
             result["medoid_columns"] = list(self.medoid_columns)
+        if self.fitted_columns:
+            result["fitted_columns"] = list(self.fitted_columns)
         return result
 
     @classmethod
@@ -359,6 +380,7 @@ class Distribution:
             concurrency=data.get("concurrency"),
             mean_columns=data.get("mean_columns", ()),
             medoid_columns=data.get("medoid_columns", ()),
+            fitted_columns=data.get("fitted_columns", ()),
         )
 
 
@@ -711,13 +733,15 @@ class SegmentConfig:
         # is performed in api.aggregate() when period_duration is known.
         _reject_minmax_mean_string(self.representation)
         if isinstance(self.representation, Distribution) and (
-            self.representation.mean_columns or self.representation.medoid_columns
+            self.representation.mean_columns
+            or self.representation.medoid_columns
+            or self.representation.fitted_columns
         ):
             raise ValueError(
-                "mean_columns / medoid_columns are not supported for segment "
-                "representations: a segment holds a single value per column, so "
-                "there is no course to keep. Set them on the cluster "
-                "representation instead."
+                "mean_columns / medoid_columns / fitted_columns are not "
+                "supported for segment representations: a segment holds a "
+                "single value per column, so there is no course to keep. Set "
+                "them on the cluster representation instead."
             )
         if (
             isinstance(self.representation, Distribution)

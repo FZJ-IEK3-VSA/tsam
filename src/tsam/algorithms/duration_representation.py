@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics.pairwise import euclidean_distances
 
-from tsam.algorithms.concurrency import compute_ordering
+from tsam.algorithms.concurrency import _FIT_STRATEGIES, compute_ordering
 from tsam.algorithms.selection import deterministic_argmin
 from tsam.commons import bounded_water_fill
 from tsam.options import options
@@ -118,7 +118,10 @@ def duration_representation(
                 )
 
             means = np.round(cluster_data.mean(axis=1), 10)
-            courses = _course_profiles(cluster_data, course_attributes)
+            courses, fitted_attrs = _split_course_profiles(
+                cluster_data, course_attributes, concurrency_method
+            )
+            selected_fitted: dict[int, np.ndarray] = {}
             order = compute_ordering(
                 cluster_data,
                 means,
@@ -126,7 +129,10 @@ def duration_representation(
                 concurrency_method,
                 reference_attribute_idx,
                 courses or None,
+                fitted_attrs or None,
+                selected_fitted,
             )
+            courses.update(selected_fitted)
             rows = np.arange(n_attrs)[:, None]
             final_repr = np.empty_like(repr_values)
             final_repr[rows, order] = repr_values
@@ -141,7 +147,7 @@ def duration_representation(
         if course_attributes:
             raise ValueError(
                 "Attributes that keep a time course (mean_columns / "
-                "medoid_columns) are only supported with "
+                "medoid_columns / fitted_columns) are only supported with "
                 "distribution_period_wise=True (scope='local')."
             )
         if concurrency_method is not None and concurrency_method != "independent":
@@ -221,43 +227,76 @@ def duration_representation(
         return list(stacked)
 
 
+def _medoid_member_index(cluster_data: np.ndarray, attrs: list[int]) -> int:
+    """Member index with smallest summed Euclidean distance over ``attrs``."""
+    members = cluster_data[attrs].transpose(1, 0, 2)
+    members = members.reshape(members.shape[0], -1)
+    return deterministic_argmin(euclidean_distances(members).sum(axis=0))
+
+
 def _course_profiles(
     cluster_data: np.ndarray,
     course_attributes: dict[int, str] | None,
 ) -> dict[int, np.ndarray]:
-    """The time course of every attribute that is not given a duration curve.
+    """The time course of every attribute that has a pre-determined course.
 
     Args:
         cluster_data: Cluster members, shape ``(n_attrs, n_cands, n_timesteps)``.
-        course_attributes: Attribute index → ``"mean"`` or ``"medoid"``.
+        course_attributes: Attribute index → ``"mean"``, ``"medoid"`` or
+            ``"fitted"``.
 
     Returns:
-        Attribute index → course of shape ``(n_timesteps,)``. A ``"mean"``
-        attribute gets the mean over the members. All ``"medoid"`` attributes
-        get the course of one and the same member: the one with the smallest
-        summed Euclidean distance to the other members over those attributes.
+        Attribute index → course of shape ``(n_timesteps,)`` for ``"mean"`` and
+        ``"medoid"`` attributes (``"fitted"`` attributes are resolved during
+        co-occurrence ordering; see :func:`_split_course_profiles`).
     """
     if not course_attributes:
         return {}
-    unknown = set(course_attributes.values()) - {"mean", "medoid"}
+    unknown = set(course_attributes.values()) - {"mean", "medoid", "fitted"}
     if unknown:
         raise ValueError(
-            f"Unknown course {sorted(unknown)}; expected 'mean' or 'medoid'."
+            f"Unknown course {sorted(unknown)}; expected 'mean', 'medoid' or 'fitted'."
         )
 
     courses: dict[int, np.ndarray] = {}
     medoid_attrs = [a for a, kind in course_attributes.items() if kind == "medoid"]
     if medoid_attrs:
-        # (n_cands, n_medoid_attrs * n_timesteps): each row one member period.
-        members = cluster_data[medoid_attrs].transpose(1, 0, 2)
-        members = members.reshape(members.shape[0], -1)
-        medoid = deterministic_argmin(euclidean_distances(members).sum(axis=0))
+        medoid = _medoid_member_index(cluster_data, medoid_attrs)
         for a in medoid_attrs:
             courses[a] = cluster_data[a, medoid].copy()
     for a, kind in course_attributes.items():
         if kind == "mean":
             courses[a] = cluster_data[a].mean(axis=0)
     return courses
+
+
+def _split_course_profiles(
+    cluster_data: np.ndarray,
+    course_attributes: dict[int, str] | None,
+    concurrency_method: str | None,
+) -> tuple[dict[int, np.ndarray], list[int]]:
+    """Resolve fixed courses and identify attributes whose real course is fitted.
+
+    Under non-fitting strategies (or in a single-attribute cluster where there
+    is nothing to co-fit), ``"fitted"`` attributes fall back to their joint
+    cluster medoid so they still represent a real member period without
+    altering the other attributes' ordering.
+    """
+    courses = _course_profiles(cluster_data, course_attributes)
+    if not course_attributes:
+        return courses, []
+    fitted_attrs = sorted(
+        a for a, kind in course_attributes.items() if kind == "fitted"
+    )
+    if not fitted_attrs:
+        return courses, []
+    resolved_method = concurrency_method or "independent"
+    if resolved_method not in _FIT_STRATEGIES or cluster_data.shape[0] < 2:
+        medoid = _medoid_member_index(cluster_data, fitted_attrs)
+        for a in fitted_attrs:
+            courses[a] = cluster_data[a, medoid].copy()
+        return courses, []
+    return courses, fitted_attrs
 
 
 def _pin_min_max_preserve_sum(

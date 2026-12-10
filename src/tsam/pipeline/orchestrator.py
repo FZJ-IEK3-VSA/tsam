@@ -326,7 +326,9 @@ def _build_representation_dict(
         for col in cluster_representation.min_columns:
             representation_dict[col] = "min"
     elif isinstance(cluster_representation, Distribution) and (
-        cluster_representation.mean_columns or cluster_representation.medoid_columns
+        cluster_representation.mean_columns
+        or cluster_representation.medoid_columns
+        or cluster_representation.fitted_columns
     ):
         # Columns that keep a time course; every other column is marked as a
         # plain distribution column so the two cannot be confused.
@@ -335,19 +337,23 @@ def _build_representation_dict(
             for col in (
                 *cluster_representation.mean_columns,
                 *cluster_representation.medoid_columns,
+                *cluster_representation.fitted_columns,
             )
             if col not in representation_dict
         ]
         if unknown:
             raise ValueError(
                 f"Distribution names columns {unknown} in mean_columns / "
-                f"medoid_columns that are not in the data {list(columns)}."
+                f"medoid_columns / fitted_columns that are not in the data "
+                f"{list(columns)}."
             )
         representation_dict = dict.fromkeys(columns, "distribution")
         for col in cluster_representation.mean_columns:
             representation_dict[col] = "mean"
         for col in cluster_representation.medoid_columns:
             representation_dict[col] = "medoid"
+        for col in cluster_representation.fitted_columns:
+            representation_dict[col] = "fitted"
     return representation_dict
 
 

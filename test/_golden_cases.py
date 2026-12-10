@@ -823,6 +823,16 @@ _NEW_KWARGS: dict[str, dict] = {
             representation=Distribution(concurrency="balanced"),
         ),
     },
+    "distribution_balanced_fitted_columns": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="balanced", fitted_columns=["Wind"]
+            ),
+        ),
+    },
 }
 
 # Metadata shared by the axis-completion cases, which are all pinned on a
@@ -1290,6 +1300,7 @@ _META: dict[str, dict] = {
         "rtol": 1e-10,
     },
     "hierarchical_distribution_balanced": _DETERMINISTIC_TESTDATA,
+    "distribution_balanced_fitted_columns": _DETERMINISTIC_TESTDATA,
 }
 
 

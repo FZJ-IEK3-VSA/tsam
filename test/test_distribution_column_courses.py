@@ -86,7 +86,7 @@ def test_mean_and_medoid_columns_can_be_combined():
 
 
 @pytest.mark.parametrize("method", CONCURRENCY_METHODS)
-@pytest.mark.parametrize("course", ["mean", "medoid"])
+@pytest.mark.parametrize("course", ["mean", "medoid", "fitted"])
 def test_other_attributes_keep_their_duration_curve(method, course):
     plain = _represent(method)
     out = _represent(method, {1: course})
@@ -95,12 +95,19 @@ def test_other_attributes_keep_their_duration_curve(method, course):
         np.testing.assert_array_equal(np.sort(out[a]), np.sort(plain[a]))
 
 
+@pytest.mark.parametrize("method", CONCURRENCY_METHODS)
+def test_fitted_course_is_always_a_real_member(method):
+    out = _represent(method, {1: "fitted"})
+    assert np.isclose(_MEMBERS[:, 1, :], out[1], rtol=0, atol=1e-12).all(axis=1).any()
+
+
 @pytest.mark.parametrize(
     "method", [m for m in CONCURRENCY_METHODS if m not in _FITTING]
 )
-def test_strategies_without_a_fit_leave_the_other_attributes_untouched(method):
+@pytest.mark.parametrize("course", ["mean", "medoid", "fitted"])
+def test_strategies_without_a_fit_leave_the_other_attributes_untouched(method, course):
     plain = _represent(method)
-    out = _represent(method, {1: "mean"})
+    out = _represent(method, {1: course})
 
     np.testing.assert_array_equal(out[[0, 2]], plain[[0, 2]])
 
@@ -139,31 +146,47 @@ def test_bare_string_is_rejected():
         Distribution(mean_columns="Wind")
     with pytest.raises(TypeError, match="list of column names"):
         Distribution(medoid_columns="Wind")
+    with pytest.raises(TypeError, match="list of column names"):
+        Distribution(fitted_columns="Wind")
 
 
 def test_column_cannot_follow_two_courses():
     with pytest.raises(ValueError, match="both mean_columns and medoid_columns"):
         Distribution(mean_columns=["Wind"], medoid_columns=["Wind", "Load"])
+    with pytest.raises(ValueError, match="both mean_columns and fitted_columns"):
+        Distribution(mean_columns=["Wind"], fitted_columns=["Wind"])
+    with pytest.raises(ValueError, match="both medoid_columns and fitted_columns"):
+        Distribution(medoid_columns=["Wind"], fitted_columns=["Wind"])
 
 
 def test_global_scope_is_rejected():
     with pytest.raises(ValueError, match="scope='local'"):
         Distribution(scope="global", mean_columns=["Wind"])
+    with pytest.raises(ValueError, match="scope='local'"):
+        Distribution(scope="global", fitted_columns=["Wind"])
 
 
 def test_segment_representation_is_rejected():
     with pytest.raises(ValueError, match="not supported for segment"):
         SegmentConfig(n_segments=6, representation=Distribution(mean_columns=["Wind"]))
+    with pytest.raises(ValueError, match="not supported for segment"):
+        SegmentConfig(
+            n_segments=6, representation=Distribution(fitted_columns=["Wind"])
+        )
 
 
 def test_config_round_trip():
     representation = Distribution(
-        concurrency="correlation", mean_columns=["Wind"], medoid_columns=["Load", "T"]
+        concurrency="correlation",
+        mean_columns=["Wind"],
+        medoid_columns=["Load"],
+        fitted_columns=["T"],
     )
 
     stored = json.loads(json.dumps(representation.to_dict()))
     assert stored["mean_columns"] == ["Wind"]
-    assert stored["medoid_columns"] == ["Load", "T"]
+    assert stored["medoid_columns"] == ["Load"]
+    assert stored["fitted_columns"] == ["T"]
     assert Distribution.from_dict(stored) == representation
 
     cluster = ClusterConfig(method="hierarchical", representation=representation)
@@ -224,6 +247,30 @@ def test_medoid_column_is_a_real_day_of_its_cluster(testdata):
     for cluster, course in enumerate(courses):
         members = days[assignments == cluster]
         assert np.isclose(members, course, rtol=0, atol=1e-9).all(axis=1).any()
+
+
+@pytest.mark.parametrize("concurrency", ["best_member", "correlation", "balanced"])
+def test_fitted_column_is_a_real_day_and_improves_co_occurrence_over_medoid(
+    testdata, concurrency
+):
+    fitted = _aggregate(
+        testdata,
+        Distribution(concurrency=concurrency, fitted_columns=["Wind"]),
+        preserve_column_means=False,
+    )
+    medoid = _aggregate(
+        testdata,
+        Distribution(concurrency=concurrency, medoid_columns=["Wind"]),
+        preserve_column_means=False,
+    )
+    days = testdata["Wind"].to_numpy().reshape(-1, 24)
+    assignments = np.asarray(fitted.cluster_assignments)
+    courses = fitted.cluster_representatives["Wind"].unstack().to_numpy()
+    for cluster, course in enumerate(courses):
+        members = days[assignments == cluster]
+        assert np.isclose(members, course, rtol=0, atol=1e-9).all(axis=1).any()
+
+    assert fitted.concurrency.correlation_error < medoid.concurrency.correlation_error
 
 
 def test_other_columns_keep_their_distribution_fit(testdata):
@@ -296,7 +343,10 @@ def test_stored_result_replays_the_courses(testdata, n_segments):
     result = _aggregate(
         testdata,
         Distribution(
-            concurrency="correlation", mean_columns=["Wind"], medoid_columns=["T"]
+            concurrency="balanced",
+            mean_columns=["Wind"],
+            medoid_columns=["T"],
+            fitted_columns=["Load"],
         ),
         segments=None if n_segments is None else SegmentConfig(n_segments=n_segments),
     )
