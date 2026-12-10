@@ -7,10 +7,11 @@ marginal distribution — and differs only in how much cross-attribute
 **concurrency** (co-incidence in time, i.e. the empirical copula) it preserves.
 
 The strategies fall into two groups. ``independent``, ``medoid``,
-``best_member`` and ``correlation`` give every attribute its own order, taken
-from the cluster's mean profile or from its real periods: the medoid, the
-member whose timing best reproduces the cluster's correlations, or — for
-``correlation`` — one such member per attribute, chosen jointly. ``reference``,
+``best_member``, ``correlation`` and ``balanced`` give every attribute its own
+order, taken from the cluster's mean profile or from its real periods: the
+medoid, the member whose timing best reproduces the cluster's correlations, one
+such member per attribute chosen jointly (``correlation``), or that joint choice
+refined by smooth pairwise time-step swaps (``balanced``). ``reference``,
 ``consensus`` and ``assignment`` share one order
 across all attributes, which pairs the attributes rank by rank: every
 attribute's highest value lands on the same time step. That is a conservative
@@ -285,6 +286,12 @@ def _best_member(
 # move is only taken when it is distinguishable from floating-point noise.
 _MIN_IMPROVEMENT = 1e-9
 
+# Dimensionless weights for `_balanced` pairwise time-step swap refinement,
+# calibrated across multi-column energy and price series so correlation error,
+# intra-period ramp ratio, and diurnal phase improve simultaneously.
+_BALANCED_TIME_WEIGHT = 0.04
+_BALANCED_RAMP_WEIGHT = 0.12
+
 
 def _correlation(
     cluster_data: np.ndarray,
@@ -359,6 +366,204 @@ def _correlation(
     return np.asarray(orders[attrs, choice, :])
 
 
+def _balanced(
+    cluster_data: np.ndarray,
+    means: np.ndarray,
+    repr_values: np.ndarray,
+    reference_attribute_idx: int | None,
+    fixed_profiles: dict[int, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Refine ``_correlation`` by deterministic 2-opt swaps for smoother trajectories.
+
+    Raw member-rank templates (``best_member`` and ``correlation``) restrict
+    each attribute to one of the discrete member rank orders in the cluster and
+    score only zero-lag cross-correlation, which can inflate intra-period step
+    changes (ramp rates) and survive poorly when adjacent time steps are later
+    merged into segments.
+
+    Starting from the ``_correlation`` permutation, this strategy performs
+    deterministic steepest-descent pairwise swaps of time steps ``(t1, t2)``
+    within individual attributes. Because ``repr_values`` is only permuted,
+    every attribute's duration curve and integral remain completely unchanged,
+    while the composite objective jointly reduces:
+
+    1. Cross-attribute correlation distance to the pooled cluster target,
+    2. Squared deviation from the attribute's cluster mean profile, and
+    3. Relative deviation of the attribute's mean intra-period step ramp from
+       the cluster members' real mean step ramp.
+
+    Time steps where every member of the cluster holds the exact same value
+    (such as night-time zero solar irradiance) remain pinned at that value.
+    """
+    n_attrs, n_cands, n_timesteps = cluster_data.shape
+    if n_attrs < 2:
+        return _independent(cluster_data, means, repr_values, reference_attribute_idx)
+    if n_cands == 1 or n_timesteps < 2:
+        return _correlation(
+            cluster_data, means, repr_values, reference_attribute_idx, fixed_profiles
+        )
+
+    order = _correlation(
+        cluster_data, means, repr_values, reference_attribute_idx, fixed_profiles
+    ).copy()
+    fixed = fixed_profiles or {}
+
+    pooled = cluster_data.reshape(n_attrs, -1)
+    varying = np.ptp(pooled, axis=1) > 0
+    for a in fixed:
+        if np.ptp(fixed[a]) > 0:
+            varying[a] = True
+    if int(varying.sum()) < 2:
+        return order
+
+    centre = pooled.mean(axis=1)
+    scale = pooled.std(axis=1)
+    scale[~varying] = 1.0
+    standardised = (pooled - centre[:, None]) / scale[:, None]
+    target = standardised @ standardised.T / pooled.shape[1]
+
+    pair_w = np.ones((n_attrs, n_attrs))
+    np.fill_diagonal(pair_w, 0.0)
+    pair_w[~varying, :] = 0.0
+    pair_w[:, ~varying] = 0.0
+    n_active = int((pair_w.sum(axis=1) > 0).sum())
+    if n_active < 2:
+        return order
+    w_norm = pair_w / max(float(pair_w.sum()) / n_active, 1.0)
+
+    # Compute unrounded means from cluster_data so rescaling any column by a
+    # tiny factor preserves exact floating-point invariance.
+    z_means = (cluster_data.mean(axis=1) - centre[:, None]) / scale[:, None]
+    z_members = (cluster_data - centre[:, None, None]) / scale[:, None, None]
+    target_ramp = np.abs(np.diff(z_members, axis=2)).mean(axis=(1, 2))
+
+    inv_order = np.empty_like(order)
+    current = np.empty((n_attrs, n_timesteps))
+    pinned_steps = np.zeros((n_attrs, n_timesteps), dtype=bool)
+    for a in range(n_attrs):
+        if a in fixed:
+            current[a] = (fixed[a] - centre[a]) / scale[a]
+            pinned_steps[a] = True
+        else:
+            raw_prof = np.empty(n_timesteps)
+            raw_prof[order[a]] = repr_values[a]
+            current[a] = (raw_prof - centre[a]) / scale[a]
+            inv_order[a, order[a]] = np.arange(n_timesteps)
+            span_a = float(np.ptp(pooled[a]))
+            if span_a > 0:
+                const_step = np.ptp(cluster_data[a], axis=0) == 0
+                same_val = np.abs(raw_prof - cluster_data[a, 0]) <= 1e-12 * span_a
+                pinned_steps[a] = const_step & same_val
+
+    movable = [
+        a
+        for a in range(n_attrs)
+        if a not in fixed
+        and varying[a]
+        and np.ptp(repr_values[a]) > 0
+        and int((~pinned_steps[a]).sum()) >= 2
+    ]
+    if not movable:
+        return order
+
+    tri_i, tri_j = np.triu_indices(n_timesteps, k=1)
+    adj_mask = tri_j == (tri_i + 1)
+    allowed_pairs = {
+        a: (~pinned_steps[a, tri_i]) & (~pinned_steps[a, tri_j]) for a in movable
+    }
+
+    for _ in range(25 * len(movable) * n_timesteps):
+        best_gain = _MIN_IMPROVEMENT
+        best_tie: tuple[int, int, float, float] | None = None
+        best_move: tuple[int, int, int] | None = None
+        corr_cur = current @ current.T / n_timesteps
+
+        for a in movable:
+            valid = allowed_pairs[a]
+            if not valid.any():
+                continue
+            za = current[a]
+            w_row = 2.0 * w_norm[a]
+            w_row[a] = 0.0
+            delta_a = za[tri_j] - za[tri_i]
+            u = (w_row * (corr_cur[a] - target[a])) @ current
+            gram = (current.T * w_row) @ current
+            s_diag = np.diag(gram)
+            d_corr = 2.0 * delta_a * (u[tri_i] - u[tri_j]) / n_timesteps + (
+                delta_a**2
+            ) * (s_diag[tri_i] + s_diag[tri_j] - 2.0 * gram[tri_i, tri_j]) / (
+                n_timesteps**2
+            )
+            d_time = (
+                _BALANCED_TIME_WEIGHT
+                * 2.0
+                * delta_a
+                * (z_means[a, tri_j] - z_means[a, tri_i])
+                / n_timesteps
+            )
+
+            r_star = float(target_ramp[a])
+            if r_star > 1e-12:
+                cur_edges = np.abs(np.diff(za))
+                cur_ramp = float(cur_edges.sum()) / (n_timesteps - 1)
+                d_edge_sum = np.zeros_like(delta_a)
+
+                m_li = tri_i > 0
+                li, lj = tri_i[m_li], tri_j[m_li]
+                d_edge_sum[m_li] += np.abs(za[lj] - za[li - 1]) - cur_edges[li - 1]
+
+                m_rj = tri_j < (n_timesteps - 1)
+                ri, rj = tri_i[m_rj], tri_j[m_rj]
+                d_edge_sum[m_rj] += np.abs(za[rj + 1] - za[ri]) - cur_edges[rj]
+
+                m_na = ~adj_mask
+                ni, nj = tri_i[m_na], tri_j[m_na]
+                d_edge_sum[m_na] += (
+                    np.abs(za[ni + 1] - za[nj])
+                    - cur_edges[ni]
+                    + np.abs(za[ni] - za[nj - 1])
+                    - cur_edges[nj - 1]
+                )
+
+                new_ramp = cur_ramp + d_edge_sum / (n_timesteps - 1)
+                d_ramp = _BALANCED_RAMP_WEIGHT * (
+                    ((new_ramp - r_star) / r_star) ** 2
+                    - ((cur_ramp - r_star) / r_star) ** 2
+                )
+            else:
+                d_ramp = np.zeros_like(delta_a)
+
+            gain_vec = -(d_corr + d_time + d_ramp)
+            gain_vec[~valid] = -np.inf
+            idx = deterministic_argmax(gain_vec)
+            g_val = float(np.round(gain_vec[idx], 10))
+            if g_val <= _MIN_IMPROVEMENT:
+                continue
+            t1, t2 = int(tri_i[idx]), int(tri_j[idx])
+            tie_key = (
+                t1,
+                t2,
+                float(np.round(za[t1], 10)),
+                float(np.round(za[t2], 10)),
+            )
+            if g_val > best_gain or (
+                g_val == best_gain and (best_tie is None or tie_key < best_tie)
+            ):
+                best_gain = g_val
+                best_tie = tie_key
+                best_move = (a, t1, t2)
+
+        if best_move is None:
+            break
+        a, t1, t2 = best_move
+        current[a, t1], current[a, t2] = current[a, t2], current[a, t1]
+        r1, r2 = inv_order[a, t1], inv_order[a, t2]
+        order[a, r1], order[a, r2] = t2, t1
+        inv_order[a, t1], inv_order[a, t2] = r2, r1
+
+    return order
+
+
 _Strategy = Callable[[np.ndarray, np.ndarray, np.ndarray, int | None], np.ndarray]
 
 _STRATEGIES: dict[str, _Strategy] = {
@@ -369,6 +574,7 @@ _STRATEGIES: dict[str, _Strategy] = {
     "assignment": _assignment,
     "best_member": _best_member,
     "correlation": _correlation,
+    "balanced": _balanced,
 }
 
 #: The ordering strategies supported by the distribution representation.
@@ -380,6 +586,7 @@ CONCURRENCY_METHODS: tuple[str, ...] = tuple(_STRATEGIES)
 _FIT_STRATEGIES: dict[str, Callable[..., np.ndarray]] = {
     "best_member": _best_member,
     "correlation": _correlation,
+    "balanced": _balanced,
 }
 
 

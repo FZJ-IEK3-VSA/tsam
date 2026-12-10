@@ -30,7 +30,7 @@ _N_MEMBERS, _N_ATTRS, _N_STEPS = 5, 3, 6
 _MEMBERS = np.random.default_rng(11).uniform(0.0, 1.0, (_N_MEMBERS, _N_ATTRS, _N_STEPS))
 _CANDIDATES = _MEMBERS.reshape(_N_MEMBERS, -1)
 _ONE_CLUSTER = np.zeros(_N_MEMBERS, dtype=int)
-_FITTING = ["best_member", "correlation"]
+_FITTING = ["best_member", "correlation", "balanced"]
 
 
 def _represent(method, course_attributes=None):

@@ -121,7 +121,7 @@ def test_medoid_method_reproduces_medoid_ordering():
 
 
 @pytest.mark.parametrize(
-    "method", ["medoid", "consensus", "best_member", "correlation"]
+    "method", ["medoid", "consensus", "best_member", "correlation", "balanced"]
 )
 def test_svd_and_medoid_are_deterministic(method):
     """medoid, best_member and correlation (argmin tie-break) and consensus (SVD
@@ -212,7 +212,7 @@ def test_best_member_picks_the_member_with_the_closest_correlations():
     np.testing.assert_array_equal(order, expected)
 
 
-_MEMBER_STRATEGIES = ["best_member", "correlation"]
+_MEMBER_STRATEGIES = ["best_member", "correlation", "balanced"]
 
 
 def _fit_error(order, cluster_data, repr_values):
@@ -472,6 +472,67 @@ def test_correlation_improves_on_best_member_at_the_same_marginal_error():
     assert _pairwise_duration_error(correlation) < _pairwise_duration_error(medoid)
 
 
+def test_balanced_smooths_ramps_and_improves_segmented_concurrency():
+    """balanced preserves the exact same marginal duration curves as correlation
+    while reducing intra-period step roughness and surviving segmentation better."""
+    from tsam import SegmentConfig
+    from tsam.metrics import chronology_statistics
+
+    raw = pd.read_csv(TESTDATA_CSV, index_col=0)
+    correlation = _aggregate(raw, "correlation")
+    balanced = _aggregate(raw, "balanced")
+
+    np.testing.assert_allclose(
+        balanced.accuracy.rmse_duration.values,
+        correlation.accuracy.rmse_duration.values,
+        rtol=1e-9,
+        atol=1e-12,
+    )
+    assert (
+        balanced.concurrency.correlation_error
+        < correlation.concurrency.correlation_error
+    )
+    assert balanced.accuracy.weighted_rmse < correlation.accuracy.weighted_rmse
+
+    chrono = chronology_statistics(
+        {
+            "original": raw,
+            "correlation": correlation.reconstructed,
+            "balanced": balanced.reconstructed,
+        },
+        n_timesteps_per_period=24,
+    )
+    ramps = chrono.xs("mean_abs_ramp", axis=1, level="statistic")
+    corr_ratio = float((ramps.loc["correlation"] / ramps.loc["original"]).mean())
+    bal_ratio = float((ramps.loc["balanced"] / ramps.loc["original"]).mean())
+    assert abs(bal_ratio - 1.0) < abs(corr_ratio - 1.0)
+
+    # Also verify segmented correlation improves over correlation ordering
+    seg_corr = aggregate(
+        raw,
+        n_clusters=8,
+        period_duration=24,
+        cluster=ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="correlation"),
+        ),
+        segments=SegmentConfig(n_segments=6),
+    )
+    seg_bal = aggregate(
+        raw,
+        n_clusters=8,
+        period_duration=24,
+        cluster=ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(concurrency="balanced"),
+        ),
+        segments=SegmentConfig(n_segments=6),
+    )
+    assert (
+        seg_bal.concurrency.correlation_error < seg_corr.concurrency.correlation_error
+    )
+
+
 @pytest.mark.parametrize("method", _MEMBER_STRATEGIES)
 def test_member_strategies_put_no_sunshine_where_there_is_never_any(method):
     """A template day with a long night has fewer sunny hours than the cluster's
@@ -503,7 +564,7 @@ def test_medoid_with_minmax_preserves_envelope_and_integral():
 
 @pytest.mark.filterwarnings("ignore:The cluster is too small:UserWarning")
 @pytest.mark.parametrize(
-    "concurrency", ["independent", "medoid", "best_member", "correlation"]
+    "concurrency", ["independent", "medoid", "best_member", "correlation", "balanced"]
 )
 def test_periodwise_minmax_preserves_integral_without_rescaling(concurrency):
     """Period-wise distribution + min/max preserves the integral on its own
@@ -525,7 +586,7 @@ def test_concurrency_validation_errors():
     # concurrency (non-independent) requires scope='local' — caught in config
     with pytest.raises(ValueError, match="scope='local'"):
         Distribution(scope="global", concurrency="medoid")
-    for name in ("best_member", "correlation"):
+    for name in ("best_member", "correlation", "balanced"):
         with pytest.raises(ValueError, match="scope='local'"):
             Distribution(scope="global", concurrency=name)
 
@@ -537,7 +598,7 @@ def test_concurrency_validation_errors():
 
 
 def test_distribution_config_concurrency_roundtrip():
-    for name in ("medoid", "best_member", "correlation"):
+    for name in ("medoid", "best_member", "correlation", "balanced"):
         dist = Distribution(concurrency=name)
         assert dist.to_dict()["concurrency"] == name
         assert Distribution.from_dict(dist.to_dict()).concurrency == name
@@ -568,7 +629,15 @@ def test_unknown_concurrency_method_is_rejected_at_construction():
 
 @pytest.mark.parametrize(
     "method",
-    ["independent", "medoid", "consensus", "assignment", "best_member", "correlation"],
+    [
+        "independent",
+        "medoid",
+        "consensus",
+        "assignment",
+        "best_member",
+        "correlation",
+        "balanced",
+    ],
 )
 def test_reference_attribute_warns_when_the_strategy_ignores_it(method):
     """Only ``reference`` uses reference_attribute; elsewhere it is ignored."""
@@ -589,7 +658,7 @@ def test_reference_attribute_without_strategy_does_not_warn():
 
 
 @pytest.mark.parametrize(
-    "method", ["medoid", "reference", "best_member", "correlation"]
+    "method", ["medoid", "reference", "best_member", "correlation", "balanced"]
 )
 def test_concurrency_rejected_on_segment_representation(method):
     """concurrency / reference_attribute belong on the cluster representation,

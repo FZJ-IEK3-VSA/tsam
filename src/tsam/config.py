@@ -59,6 +59,7 @@ ConcurrencyMethod = Literal[
     "assignment",
     "best_member",
     "correlation",
+    "balanced",
 ]
 
 # Runtime-checkable tuple of the valid ordering strategies of the distribution
@@ -182,10 +183,10 @@ class Distribution:
         concurrency: Strategy used to lay each attribute's duration-curve values
             onto the time axis, one of ``"independent"``, ``"reference"``,
             ``"medoid"``, ``"consensus"``, ``"assignment"``, ``"best_member"``,
-            ``"correlation"``. Every strategy keeps each attribute's own
-            distribution. They differ in which values of different attributes
-            end up on the same time step, i.e. in the attributes' concurrency
-            (co-incidence in time):
+            ``"correlation"``, ``"balanced"``. Every strategy keeps each
+            attribute's own distribution. They differ in which values of
+            different attributes end up on the same time step, i.e. in the
+            attributes' concurrency (co-incidence in time):
 
             - ``"independent"`` (default): each attribute is ordered by its own
               mean profile. Closest to each attribute's typical shape; values
@@ -207,6 +208,12 @@ class Distribution:
               correlations between attributes as closely as it can. With many
               attributes no single period fits all pairs, so this is the
               strategy to use when the co-occurrence of attributes matters.
+            - ``"balanced"``: starts from ``"correlation"`` and refines each
+              attribute's permutation by deterministic pairwise time-step swaps
+              that jointly reduce cross-attribute correlation error, deviation
+              from the cluster mean profile, and excess intra-period ramping.
+              Preserves the exact same marginal duration curves while avoiding
+              the artificial step-to-step roughness of raw member-rank templates.
             - ``"reference"``, ``"consensus"``, ``"assignment"``: one order is
               shared by all attributes, so every attribute's highest value
               falls on the same time step, its second highest on another, and
@@ -235,9 +242,9 @@ class Distribution:
 
             Both lists only apply with ``scope="local"`` and only to a cluster
             representation. Every column not listed keeps the distribution
-            representation unchanged. With ``concurrency="best_member"`` or
-            ``"correlation"`` the other columns are ordered to fit these fixed
-            courses as well; the other strategies ignore them.
+            representation unchanged. With ``concurrency="best_member"``,
+            ``"correlation"`` or ``"balanced"`` the other columns are ordered to
+            fit these fixed courses as well; the other strategies ignore them.
 
     Note:
         When used as a segment representation (``SegmentConfig.representation``),
