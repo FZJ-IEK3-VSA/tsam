@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 # Type aliases for clarity
 ClusterMethodName = Literal[
@@ -161,6 +163,118 @@ class KMeans:
         )
 
 
+ConcurrencyWeightKey = str | tuple[str, str]
+ConcurrencyWeightItem = tuple[ConcurrencyWeightKey, float]
+ConcurrencyWeightsInput = (
+    Mapping[ConcurrencyWeightKey, float] | tuple[ConcurrencyWeightItem, ...]
+)
+
+
+def _normalize_concurrency_weights(
+    weights: ConcurrencyWeightsInput | None,
+) -> tuple[ConcurrencyWeightItem, ...] | None:
+    """Validate and canonicalize ``Distribution.concurrency_weights``."""
+    if weights is None:
+        return None
+    items: list[tuple[Any, Any]]
+    if isinstance(weights, tuple):
+        items = list(weights)
+    elif isinstance(weights, Mapping):
+        items = list(weights.items())
+    else:
+        raise TypeError(
+            "concurrency_weights must be a mapping of column names or "
+            "(col_a, col_b) pairs to non-negative weights, got "
+            f"{type(weights).__name__}."
+        )
+    if not items:
+        return None
+
+    col_entries: dict[str, float] = {}
+    pair_entries: dict[tuple[str, str], float] = {}
+    for raw_key, raw_val in items:
+        if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+            raise TypeError(
+                f"concurrency_weights values must be numbers, got {raw_val!r} "
+                f"for {raw_key!r}."
+            )
+        val = float(raw_val)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(
+                f"concurrency_weights must be finite and non-negative, got "
+                f"{raw_val!r} for {raw_key!r}."
+            )
+        if isinstance(raw_key, str):
+            col_entries[raw_key] = val
+        elif (
+            isinstance(raw_key, tuple)
+            and len(raw_key) == 2
+            and isinstance(raw_key[0], str)
+            and isinstance(raw_key[1], str)
+        ):
+            first, second = raw_key
+            if first == second:
+                raise ValueError(
+                    f"concurrency_weights cannot weight a column against itself: "
+                    f"{raw_key!r}."
+                )
+            canon = (first, second) if first < second else (second, first)
+            if canon in pair_entries:
+                raise ValueError(
+                    f"Duplicate symmetric pair {raw_key!r} in concurrency_weights."
+                )
+            pair_entries[canon] = val
+        else:
+            raise TypeError(
+                "concurrency_weights keys must be column name strings or "
+                f"(col_a, col_b) string pairs, got {raw_key!r}."
+            )
+
+    ordered: list[tuple[str | tuple[str, str], float]] = [
+        (k, col_entries[k]) for k in sorted(col_entries)
+    ]
+    ordered.extend((k, pair_entries[k]) for k in sorted(pair_entries))
+    return tuple(ordered)
+
+
+def resolve_concurrency_pair_weights(
+    weights: ConcurrencyWeightsInput | None,
+    columns: Iterable[Any],
+) -> Any:
+    """Build the symmetric ``(n_attrs, n_attrs)`` pair-weight matrix for *columns*."""
+    normalized = _normalize_concurrency_weights(weights)
+    if not normalized:
+        return None
+    import numpy as np
+
+    col_list = list(columns)
+    index = {col: idx for idx, col in enumerate(col_list)}
+    missing: list[str] = []
+    for key, _ in normalized:
+        names = (key,) if isinstance(key, str) else key
+        for name in names:
+            if name not in index and name not in missing:
+                missing.append(name)
+    if missing:
+        raise ValueError(
+            f"Distribution names columns {missing} in concurrency_weights "
+            f"that are not in the data {col_list}."
+        )
+
+    col_w = np.ones(len(col_list), dtype=float)
+    for key, val in normalized:
+        if isinstance(key, str):
+            col_w[index[key]] = val
+    matrix = np.outer(col_w, col_w)
+    for key, val in normalized:
+        if isinstance(key, tuple):
+            i, j = index[key[0]], index[key[1]]
+            matrix[i, j] = val
+            matrix[j, i] = val
+    np.fill_diagonal(matrix, 0.0)
+    return matrix
+
+
 @dataclass(frozen=True)
 class Distribution:
     """Representation that preserves the value distribution (duration curve).
@@ -255,6 +369,17 @@ class Distribution:
             ``concurrency="best_member"``, ``"correlation"`` or ``"balanced"``
             the other columns are ordered to fit these courses as well; the
             other strategies ignore them.
+        concurrency_weights: Optional non-negative weights controlling how
+            strongly each column or pair of columns enters the co-occurrence
+            fit of ``"best_member"``, ``"correlation"`` and ``"balanced"``.
+            Accepts a mapping whose keys are column names (setting per-column
+            weights ``w_a``, unlisted columns defaulting to ``1.0``, yielding
+            pair weights ``w_a * w_b``) and/or ``(col_a, col_b)`` 2-tuples
+            (explicitly overriding that pair's weight). Columns whose total
+            pair weight is ``0.0`` (for example ``{"T": 0.0}``) keep their
+            smooth ``"independent"`` mean-profile ordering while the remaining
+            columns fit their joint co-occurrence tightly. Only valid with
+            ``scope="local"`` on a cluster representation.
 
     Note:
         When used as a segment representation (``SegmentConfig.representation``),
@@ -275,6 +400,7 @@ class Distribution:
     mean_columns: Sequence[str] = ()
     medoid_columns: Sequence[str] = ()
     fitted_columns: Sequence[str] = ()
+    concurrency_weights: ConcurrencyWeightsInput | None = None
 
     def __post_init__(self) -> None:
         course_fields = ("mean_columns", "medoid_columns", "fitted_columns")
@@ -307,6 +433,18 @@ class Distribution:
             raise ValueError(
                 "mean_columns / medoid_columns / fitted_columns are only "
                 "supported with scope='local'."
+            )
+        object.__setattr__(
+            self,
+            "concurrency_weights",
+            _normalize_concurrency_weights(self.concurrency_weights),
+        )
+        if self.concurrency_weights is not None and self.scope not in (
+            "local",
+            "cluster",
+        ):
+            raise ValueError(
+                "concurrency_weights is only supported with scope='local'."
             )
         if self.concurrency is not None and self.concurrency not in CONCURRENCY_METHODS:
             raise ValueError(
@@ -350,6 +488,18 @@ class Distribution:
                 UserWarning,
                 stacklevel=2,
             )
+        if self.concurrency_weights is not None and self.concurrency not in (
+            "best_member",
+            "correlation",
+            "balanced",
+        ):
+            warnings.warn(
+                f"concurrency_weights has no effect together with "
+                f"concurrency={self.concurrency!r}: only 'best_member', "
+                "'correlation' and 'balanced' fit cross-column co-occurrence.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -368,11 +518,31 @@ class Distribution:
             result["medoid_columns"] = list(self.medoid_columns)
         if self.fitted_columns:
             result["fitted_columns"] = list(self.fitted_columns)
+        if self.concurrency_weights:
+            norm_cw = _normalize_concurrency_weights(self.concurrency_weights) or ()
+            cols_dict = {k: v for k, v in norm_cw if isinstance(k, str)}
+            pairs_list = [[k[0], k[1], v] for k, v in norm_cw if isinstance(k, tuple)]
+            if pairs_list:
+                result["concurrency_weights"] = {
+                    "columns": cols_dict,
+                    "pairs": pairs_list,
+                }
+            else:
+                result["concurrency_weights"] = cols_dict
         return result
 
     @classmethod
     def from_dict(cls, data: dict) -> Distribution:
         """Create from dictionary (e.g., loaded from JSON)."""
+        raw_cw = data.get("concurrency_weights")
+        parsed_cw: dict[str | tuple[str, str], float] | None = None
+        if isinstance(raw_cw, Mapping):
+            if "pairs" in raw_cw and isinstance(raw_cw.get("pairs"), list):
+                parsed_cw = dict(raw_cw.get("columns") or {})
+                for c1, c2, val in raw_cw["pairs"]:
+                    parsed_cw[(str(c1), str(c2))] = float(val)
+            else:
+                parsed_cw = {str(k): float(v) for k, v in raw_cw.items()}
         return cls(
             scope=data.get("scope", "local"),
             preserve_minmax=data.get("preserve_minmax", False),
@@ -381,6 +551,7 @@ class Distribution:
             mean_columns=data.get("mean_columns", ()),
             medoid_columns=data.get("medoid_columns", ()),
             fitted_columns=data.get("fitted_columns", ()),
+            concurrency_weights=parsed_cw,
         )
 
 
@@ -736,12 +907,14 @@ class SegmentConfig:
             self.representation.mean_columns
             or self.representation.medoid_columns
             or self.representation.fitted_columns
+            or self.representation.concurrency_weights
         ):
             raise ValueError(
-                "mean_columns / medoid_columns / fitted_columns are not "
-                "supported for segment representations: a segment holds a "
-                "single value per column, so there is no course to keep. Set "
-                "them on the cluster representation instead."
+                "mean_columns / medoid_columns / fitted_columns / "
+                "concurrency_weights are not supported for segment "
+                "representations: a segment holds a single value per column, "
+                "so there is no course or ordering to fit. Set them on the "
+                "cluster representation instead."
             )
         if (
             isinstance(self.representation, Distribution)

@@ -5,7 +5,7 @@ from sklearn.metrics.pairwise import euclidean_distances
 
 from tsam.algorithms.duration_representation import duration_representation
 from tsam.algorithms.selection import deterministic_argmax, deterministic_argmin
-from tsam.config import Distribution, MinMaxMean
+from tsam.config import Distribution, MinMaxMean, resolve_concurrency_pair_weights
 
 
 def representations(
@@ -91,6 +91,17 @@ def representations(
                 for position, course in enumerate(representation_dict.values())
                 if course in ("mean", "medoid", "fitted")
             }
+        pair_weights = None
+        if representation_method.concurrency_weights:
+            if representation_dict is None:
+                raise ValueError(
+                    "concurrency_weights needs the per-column representation "
+                    "dict to locate its columns."
+                )
+            pair_weights = resolve_concurrency_pair_weights(
+                representation_method.concurrency_weights,
+                list(representation_dict.keys()),
+            )
         cluster_centers = duration_representation(
             candidates,
             cluster_order,
@@ -100,6 +111,7 @@ def representations(
             concurrency_method=representation_method.concurrency,
             reference_attribute_idx=reference_attribute_idx,
             course_attributes=course_attributes,
+            pair_weights=pair_weights,
         )
         return cluster_centers, cluster_center_indices
 

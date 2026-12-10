@@ -230,10 +230,23 @@ def _member_candidates(
     return orders, z, target
 
 
+def _active_pair_weights(
+    pair_weights: np.ndarray,
+    varying: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Zero diagonal and constant attributes in ``pair_weights``; return ``(W, active)``."""
+    w = np.array(pair_weights, dtype=float, copy=True)
+    np.fill_diagonal(w, 0.0)
+    w[~varying, :] = 0.0
+    w[:, ~varying] = 0.0
+    return w, w.sum(axis=1) > 0
+
+
 def _closest_member(
     z: np.ndarray,
     target: np.ndarray,
     extra_cost: np.ndarray | None = None,
+    pair_weights: np.ndarray | None = None,
 ) -> int:
     """Index of the member whose candidate best matches the pooled correlations.
 
@@ -244,13 +257,24 @@ def _closest_member(
 
         ||R - Q||^2 = ||Z^T Z||^2 / T^2 - 2 <Z, Q Z> / T + ||Q||^2
     """
-    n_attrs, _, n_timesteps = z.shape
-    gram = z.transpose(1, 2, 0) @ z.transpose(1, 0, 2)
-    own = (gram**2).sum(axis=(1, 2)) / n_timesteps**2
-    cross = (z * (target @ z.reshape(n_attrs, -1)).reshape(z.shape)).sum(
-        axis=(0, 2)
-    ) / n_timesteps
-    error = own - 2.0 * cross + (target**2).sum()
+    n_attrs, n_cands, n_timesteps = z.shape
+    if pair_weights is None:
+        gram = z.transpose(1, 2, 0) @ z.transpose(1, 0, 2)
+        own = (gram**2).sum(axis=(1, 2)) / n_timesteps**2
+        cross = (z * (target @ z.reshape(n_attrs, -1)).reshape(z.shape)).sum(
+            axis=(0, 2)
+        ) / n_timesteps
+        error = own - 2.0 * cross + (target**2).sum()
+    else:
+        error = np.empty(n_cands, dtype=float)
+        step = 64
+        for start in range(0, n_cands, step):
+            block = z[:, start : start + step, :]
+            corr = np.einsum("amt,bmt->mab", block, block) / n_timesteps
+            diff_sq = (corr - target[None, :, :]) ** 2
+            error[start : start + step] = (diff_sq * pair_weights[None, :, :]).sum(
+                axis=(1, 2)
+            )
     if extra_cost is not None:
         error = error + extra_cost
     return deterministic_argmin(error)
@@ -266,6 +290,7 @@ def _fitted_mean_penalties(
     cluster_data: np.ndarray,
     z: np.ndarray,
     fitted_attributes: Sequence[int] | None,
+    pair_weights: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Per-(attribute, member) penalty keeping fitted real courses near cluster mean."""
     if not fitted_attributes:
@@ -273,14 +298,22 @@ def _fitted_mean_penalties(
     n_attrs, n_cands, _ = cluster_data.shape
     pooled = cluster_data.reshape(n_attrs, -1)
     varying = np.ptp(pooled, axis=1) > 0
-    n_varying = int(varying.sum())
     penalties = np.zeros((n_attrs, n_cands))
-    if n_varying < 2:
-        return penalties
-    factor = _FITTED_MEAN_PENALTY * (n_varying - 1)
-    for a in fitted_attributes:
-        if varying[a]:
-            penalties[a] = factor * (z[a].mean(axis=1) ** 2)
+    if pair_weights is None:
+        n_varying = int(varying.sum())
+        if n_varying < 2:
+            return penalties
+        for a in fitted_attributes:
+            if varying[a]:
+                penalties[a] = (
+                    _FITTED_MEAN_PENALTY * (n_varying - 1) * (z[a].mean(axis=1) ** 2)
+                )
+    else:
+        w_eff, _ = _active_pair_weights(pair_weights, varying)
+        for a in fitted_attributes:
+            deg = float(w_eff[a].sum())
+            if varying[a] and deg > 0:
+                penalties[a] = _FITTED_MEAN_PENALTY * deg * (z[a].mean(axis=1) ** 2)
     return penalties
 
 
@@ -292,6 +325,7 @@ def _best_member(
     fixed_profiles: dict[int, np.ndarray] | None = None,
     fitted_attributes: Sequence[int] | None = None,
     selected_courses: dict[int, np.ndarray] | None = None,
+    pair_weights: np.ndarray | None = None,
 ) -> np.ndarray:
     """Order every attribute by the ranks of the best-fitting cluster member.
 
@@ -312,19 +346,39 @@ def _best_member(
     if n_attrs < 2:
         return _independent(cluster_data, means, repr_values, reference_attribute_idx)
 
+    pooled = cluster_data.reshape(n_attrs, -1)
+    varying = np.ptp(pooled, axis=1) > 0
+    for a, prof in (fixed_profiles or {}).items():
+        if np.ptp(prof) > 0:
+            varying[a] = True
+    w_eff: np.ndarray | None = None
+    active: np.ndarray | None = None
+    if pair_weights is not None:
+        w_eff, active = _active_pair_weights(pair_weights, varying)
+        if int(active.sum()) < 2:
+            return _independent(
+                cluster_data, means, repr_values, reference_attribute_idx
+            )
+
     orders, z, target = _member_candidates(
         cluster_data, means, repr_values, fixed_profiles, fitted_attributes
     )
     if n_cands == 1:
         chosen = 0
     else:
-        penalties = _fitted_mean_penalties(cluster_data, z, fitted_attributes)
+        penalties = _fitted_mean_penalties(cluster_data, z, fitted_attributes, w_eff)
         extra = 2.0 * penalties.sum(axis=0) if penalties is not None else None
-        chosen = _closest_member(z, target, extra)
+        chosen = _closest_member(z, target, extra, w_eff)
     if selected_courses is not None and fitted_attributes:
         for a in fitted_attributes:
             selected_courses[a] = cluster_data[a, chosen].copy()
-    return np.asarray(orders[:, chosen, :])
+    result = np.asarray(orders[:, chosen, :]).copy()
+    if active is not None and pair_weights is not None and n_cands > 1:
+        indep = _independent(cluster_data, means, repr_values, reference_attribute_idx)
+        for a in range(n_attrs):
+            if not active[a] and (pair_weights[a].sum() <= 0):
+                result[a] = indep[a]
+    return result
 
 
 # Improvements smaller than this no longer count as one. It sits one decimal
@@ -347,6 +401,7 @@ def _correlation(
     fixed_profiles: dict[int, np.ndarray] | None = None,
     fitted_attributes: Sequence[int] | None = None,
     selected_courses: dict[int, np.ndarray] | None = None,
+    pair_weights: np.ndarray | None = None,
 ) -> np.ndarray:
     """Order each attribute by a real member's ranks, chosen jointly per attribute.
 
@@ -375,6 +430,20 @@ def _correlation(
     if n_attrs < 2:
         return _independent(cluster_data, means, repr_values, reference_attribute_idx)
 
+    pooled = cluster_data.reshape(n_attrs, -1)
+    varying = np.ptp(pooled, axis=1) > 0
+    for a, prof in (fixed_profiles or {}).items():
+        if np.ptp(prof) > 0:
+            varying[a] = True
+    w_eff: np.ndarray | None = None
+    active: np.ndarray | None = None
+    if pair_weights is not None:
+        w_eff, active = _active_pair_weights(pair_weights, varying)
+        if int(active.sum()) < 2:
+            return _independent(
+                cluster_data, means, repr_values, reference_attribute_idx
+            )
+
     orders, z, target = _member_candidates(
         cluster_data, means, repr_values, fixed_profiles, fitted_attributes
     )
@@ -384,18 +453,22 @@ def _correlation(
                 selected_courses[a] = cluster_data[a, 0].copy()
         return np.asarray(orders[:, 0, :])
 
-    penalties = _fitted_mean_penalties(cluster_data, z, fitted_attributes)
+    penalties = _fitted_mean_penalties(cluster_data, z, fitted_attributes, w_eff)
     extra = 2.0 * penalties.sum(axis=0) if penalties is not None else None
     attrs = np.arange(n_attrs)
-    choice = np.full(n_attrs, _closest_member(z, target, extra))
-    current = z[attrs, choice, :]
+    choice = np.full(n_attrs, _closest_member(z, target, extra, w_eff))
+    current = z[attrs, choice, :].copy()
 
     # cost[a, n]: squared error of attribute a's correlations with all other
     # attributes if a followed member n and the others stayed as they are. The
     # total error changes by twice the change of this cost when a switches.
-    cost = np.empty((n_attrs, n_cands))
+    cost = np.zeros((n_attrs, n_cands))
     for a in attrs:
+        if active is not None and not active[a]:
+            continue
         deviation = (z[a] @ current.T / n_timesteps - target[a]) ** 2
+        if w_eff is not None:
+            deviation *= w_eff[a][None, :]
         deviation[:, a] = 0.0
         cost[a] = deviation.sum(axis=1)
     if penalties is not None:
@@ -405,6 +478,8 @@ def _correlation(
     # only guards against cycling on accumulated rounding.
     for _ in range(50 * n_attrs):
         gain = cost[attrs, choice][:, None] - cost
+        if active is not None:
+            gain[~active] = -np.inf
         attr, member = divmod(deterministic_argmax(gain), n_cands)
         if gain[attr, member] <= _MIN_IMPROVEMENT:
             break
@@ -414,6 +489,9 @@ def _correlation(
         shift = (z @ current[attr] / n_timesteps - target[:, attr, None]) ** 2 - (
             z @ replaced / n_timesteps - target[:, attr, None]
         ) ** 2
+        if w_eff is not None and active is not None:
+            shift *= w_eff[:, attr, None]
+            shift[~active] = 0.0
         shift[attr] = 0.0
         cost += shift
         choice[attr] = member
@@ -421,7 +499,13 @@ def _correlation(
     if selected_courses is not None and fitted_attributes:
         for a in fitted_attributes:
             selected_courses[a] = cluster_data[a, choice[a]].copy()
-    return np.asarray(orders[attrs, choice, :])
+    result = np.asarray(orders[attrs, choice, :]).copy()
+    if active is not None and pair_weights is not None:
+        indep = _independent(cluster_data, means, repr_values, reference_attribute_idx)
+        for a in range(n_attrs):
+            if not active[a] and (pair_weights[a].sum() <= 0):
+                result[a] = indep[a]
+    return result
 
 
 def _balanced(
@@ -432,6 +516,7 @@ def _balanced(
     fixed_profiles: dict[int, np.ndarray] | None = None,
     fitted_attributes: Sequence[int] | None = None,
     selected_courses: dict[int, np.ndarray] | None = None,
+    pair_weights: np.ndarray | None = None,
 ) -> np.ndarray:
     """Refine ``_correlation`` by deterministic 2-opt swaps for smoother trajectories.
 
@@ -467,6 +552,7 @@ def _balanced(
             fixed_profiles,
             fitted_attributes,
             selected_courses,
+            pair_weights,
         )
 
     chosen_fitted: dict[int, np.ndarray] = {}
@@ -478,6 +564,7 @@ def _balanced(
         fixed_profiles,
         fitted_attributes,
         chosen_fitted,
+        pair_weights,
     ).copy()
     if selected_courses is not None:
         selected_courses.update(chosen_fitted)
@@ -497,14 +584,20 @@ def _balanced(
     standardised = (pooled - centre[:, None]) / scale[:, None]
     target = standardised @ standardised.T / pooled.shape[1]
 
-    pair_w = np.ones((n_attrs, n_attrs))
+    pair_w = (
+        np.ones((n_attrs, n_attrs))
+        if pair_weights is None
+        else np.array(pair_weights, dtype=float, copy=True)
+    )
     np.fill_diagonal(pair_w, 0.0)
     pair_w[~varying, :] = 0.0
     pair_w[:, ~varying] = 0.0
-    n_active = int((pair_w.sum(axis=1) > 0).sum())
+    active_mask = pair_w.sum(axis=1) > 0
+    n_active = int(active_mask.sum())
     if n_active < 2:
         return order
-    w_norm = pair_w / max(float(pair_w.sum()) / n_active, 1.0)
+    mean_deg = float(pair_w.sum()) / n_active
+    w_norm = pair_w / mean_deg if mean_deg > 0 else pair_w
 
     # Compute unrounded means from cluster_data so rescaling any column by a
     # tiny factor preserves exact floating-point invariance.
@@ -535,6 +628,7 @@ def _balanced(
         for a in range(n_attrs)
         if a not in fixed
         and varying[a]
+        and active_mask[a]
         and np.ptp(repr_values[a]) > 0
         and int((~pinned_steps[a]).sum()) >= 2
     ]
@@ -674,6 +768,7 @@ def compute_ordering(
     fixed_profiles: dict[int, np.ndarray] | None = None,
     fitted_attributes: Sequence[int] | None = None,
     selected_courses: dict[int, np.ndarray] | None = None,
+    pair_weights: np.ndarray | None = None,
 ) -> np.ndarray:
     """Derive the per-attribute time-axis ordering for one cluster.
 
@@ -707,7 +802,9 @@ def compute_ordering(
             f"Unknown concurrency method {method!r}. "
             f"Expected one of {CONCURRENCY_METHODS}."
         ) from None
-    if (fixed_profiles or fitted_attributes) and method in _FIT_STRATEGIES:
+    if (
+        fixed_profiles or fitted_attributes or pair_weights is not None
+    ) and method in _FIT_STRATEGIES:
         return _FIT_STRATEGIES[method](
             cluster_data,
             means,
@@ -716,5 +813,6 @@ def compute_ordering(
             fixed_profiles,
             fitted_attributes,
             selected_courses,
+            pair_weights,
         )
     return strategy(cluster_data, means, repr_values, reference_attribute_idx)

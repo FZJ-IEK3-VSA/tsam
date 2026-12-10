@@ -31,6 +31,7 @@ def duration_representation(
     concurrency_method: str | None = None,
     reference_attribute_idx: int | None = None,
     course_attributes: dict[int, str] | None = None,
+    pair_weights: np.ndarray | None = None,
 ) -> list[np.ndarray]:
     """Represent each cluster by a duration curve fitted per attribute.
 
@@ -119,7 +120,7 @@ def duration_representation(
 
             means = np.round(cluster_data.mean(axis=1), 10)
             courses, fitted_attrs = _split_course_profiles(
-                cluster_data, course_attributes, concurrency_method
+                cluster_data, course_attributes, concurrency_method, pair_weights
             )
             selected_fitted: dict[int, np.ndarray] = {}
             order = compute_ordering(
@@ -131,6 +132,7 @@ def duration_representation(
                 courses or None,
                 fitted_attrs or None,
                 selected_fitted,
+                pair_weights,
             )
             courses.update(selected_fitted)
             rows = np.arange(n_attrs)[:, None]
@@ -144,6 +146,11 @@ def duration_representation(
         return cluster_centers
 
     else:
+        if pair_weights is not None:
+            raise ValueError(
+                "concurrency_weights is only supported with "
+                "distribution_period_wise=True (scope='local')."
+            )
         if course_attributes:
             raise ValueError(
                 "Attributes that keep a time course (mean_columns / "
@@ -274,6 +281,7 @@ def _split_course_profiles(
     cluster_data: np.ndarray,
     course_attributes: dict[int, str] | None,
     concurrency_method: str | None,
+    pair_weights: np.ndarray | None = None,
 ) -> tuple[dict[int, np.ndarray], list[int]]:
     """Resolve fixed courses and identify attributes whose real course is fitted.
 
@@ -296,6 +304,13 @@ def _split_course_profiles(
         for a in fitted_attrs:
             courses[a] = cluster_data[a, medoid].copy()
         return courses, []
+    if pair_weights is not None:
+        zero_fitted = [a for a in fitted_attrs if pair_weights[a].sum() <= 0]
+        if zero_fitted:
+            medoid = _medoid_member_index(cluster_data, zero_fitted)
+            for a in zero_fitted:
+                courses[a] = cluster_data[a, medoid].copy()
+            fitted_attrs = [a for a in fitted_attrs if pair_weights[a].sum() > 0]
     return courses, fitted_attrs
 
 

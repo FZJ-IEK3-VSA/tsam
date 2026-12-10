@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from tsam.algorithms.clustering import densify_labels
-from tsam.config import Distribution, MinMaxMean
+from tsam.config import Distribution, MinMaxMean, resolve_concurrency_pair_weights
 from tsam.options import options
 from tsam.pipeline.accuracy import reconstruct
 from tsam.pipeline.clustering import (
@@ -354,6 +354,13 @@ def _build_representation_dict(
             representation_dict[col] = "medoid"
         for col in cluster_representation.fitted_columns:
             representation_dict[col] = "fitted"
+    if (
+        isinstance(cluster_representation, Distribution)
+        and cluster_representation.concurrency_weights
+    ):
+        resolve_concurrency_pair_weights(
+            cluster_representation.concurrency_weights, columns
+        )
     return representation_dict
 
 
