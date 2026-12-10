@@ -380,6 +380,17 @@ class Distribution:
             smooth ``"independent"`` mean-profile ordering while the remaining
             columns fit their joint co-occurrence tightly. Only valid with
             ``scope="local"`` on a cluster representation.
+        segment_aware: When ``True`` and temporal segmentation
+            (:class:`SegmentConfig`) is active, rebuild each non-extreme
+            cluster's segmented distribution columns directly from duration-
+            weighted quantile slices of the cluster's member periods rather than
+            averaging adjacent hourly steps of the pre-segmented representative,
+            and order those segment quantiles under the configured
+            ``concurrency`` strategy and ``concurrency_weights``. Preserves each
+            typical period's integral while preventing segmentation from
+            washing out value distributions and cross-column concurrency. Only
+            valid with ``scope="local"`` on a cluster representation; has no
+            effect when ``segments`` is ``None``.
 
     Note:
         When used as a segment representation (``SegmentConfig.representation``),
@@ -401,6 +412,7 @@ class Distribution:
     medoid_columns: Sequence[str] = ()
     fitted_columns: Sequence[str] = ()
     concurrency_weights: ConcurrencyWeightsInput | None = None
+    segment_aware: bool = False
 
     def __post_init__(self) -> None:
         course_fields = ("mean_columns", "medoid_columns", "fitted_columns")
@@ -446,6 +458,12 @@ class Distribution:
             raise ValueError(
                 "concurrency_weights is only supported with scope='local'."
             )
+        if not isinstance(self.segment_aware, bool):
+            raise TypeError(
+                f"segment_aware must be a bool, got {type(self.segment_aware).__name__}."
+            )
+        if self.segment_aware and self.scope not in ("local", "cluster"):
+            raise ValueError("segment_aware is only supported with scope='local'.")
         if self.concurrency is not None and self.concurrency not in CONCURRENCY_METHODS:
             raise ValueError(
                 f"Unknown concurrency method {self.concurrency!r}. "
@@ -529,6 +547,8 @@ class Distribution:
                 }
             else:
                 result["concurrency_weights"] = cols_dict
+        if self.segment_aware:
+            result["segment_aware"] = True
         return result
 
     @classmethod
@@ -552,6 +572,7 @@ class Distribution:
             medoid_columns=data.get("medoid_columns", ()),
             fitted_columns=data.get("fitted_columns", ()),
             concurrency_weights=parsed_cw,
+            segment_aware=data.get("segment_aware", False),
         )
 
 
@@ -908,13 +929,14 @@ class SegmentConfig:
             or self.representation.medoid_columns
             or self.representation.fitted_columns
             or self.representation.concurrency_weights
+            or self.representation.segment_aware
         ):
             raise ValueError(
                 "mean_columns / medoid_columns / fitted_columns / "
-                "concurrency_weights are not supported for segment "
-                "representations: a segment holds a single value per column, "
-                "so there is no course or ordering to fit. Set them on the "
-                "cluster representation instead."
+                "concurrency_weights / segment_aware are not supported for "
+                "segment representations: a segment holds a single value per "
+                "column, so there is no course or ordering to fit. Set them on "
+                "the cluster representation instead."
             )
         if (
             isinstance(self.representation, Distribution)

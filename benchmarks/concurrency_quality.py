@@ -201,6 +201,10 @@ def _variants(
     for method in CONCURRENCY_METHODS:
         kwargs = {"reference_attribute": reference} if method == "reference" else {}
         variants[method] = (Distribution(concurrency=method, **kwargs), "mean")
+    variants["balanced + seg_aware"] = (
+        Distribution(concurrency="balanced", segment_aware=True),
+        "mean",
+    )
     if with_price:
         variants["corr + mean Price"] = (
             Distribution(concurrency="correlation", mean_columns=["Price"]),

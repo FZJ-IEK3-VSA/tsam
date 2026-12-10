@@ -844,6 +844,18 @@ _NEW_KWARGS: dict[str, dict] = {
             ),
         ),
     },
+    "distribution_balanced_segment_aware": {
+        "n_clusters": 8,
+        "period_duration": 24,
+        "cluster": ClusterConfig(
+            method="hierarchical",
+            representation=Distribution(
+                concurrency="balanced",
+                segment_aware=True,
+            ),
+        ),
+        "segments": SegmentConfig(n_segments=6),
+    },
 }
 
 # Metadata shared by the axis-completion cases, which are all pinned on a
@@ -1313,6 +1325,7 @@ _META: dict[str, dict] = {
     "hierarchical_distribution_balanced": _DETERMINISTIC_TESTDATA,
     "distribution_balanced_fitted_columns": _DETERMINISTIC_TESTDATA,
     "distribution_balanced_concurrency_weights": _DETERMINISTIC_TESTDATA,
+    "distribution_balanced_segment_aware": _DETERMINISTIC_TESTDATA,
 }
 
 

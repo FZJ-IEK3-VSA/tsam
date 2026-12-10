@@ -34,7 +34,10 @@ from tsam.pipeline.minmax import preserve_column_minmax
 from tsam.pipeline.normalize import denormalize, normalize
 from tsam.pipeline.periods import add_period_sum_features, unstack_to_periods
 from tsam.pipeline.rescale import rescale_representatives
-from tsam.pipeline.segmentation import segment_typical_periods
+from tsam.pipeline.segmentation import (
+    refine_segmented_distribution,
+    segment_typical_periods,
+)
 from tsam.pipeline.types import (
     ClusterAssignment,
     ExtremePeriod,
@@ -759,6 +762,18 @@ def refine_representatives(
         )
         segmented_df = _remove_weights_df(segmented_df, weights)
         predicted_segmented_df = _remove_weights_df(predicted_segmented_df, weights)
+
+        cluster_rep = cfg.cluster.get_representation()
+        if isinstance(cluster_rep, Distribution) and cluster_rep.segment_aware:
+            segmented_df, predicted_segmented_df = refine_segmented_distribution(
+                segmented_df=segmented_df,
+                normalized_typical_periods=normalized_typical_periods,
+                profiles_df=period_profiles.profiles_dataframe,
+                cluster_order=cluster_order,
+                extreme_cluster_idx=extreme_cluster_idx,
+                n_timesteps_per_period=cfg.n_timesteps_per_period,
+                distribution=cluster_rep,
+            )
 
     # Series min/max last: nothing after this point changes the values again.
     if cfg.preserve_column_minmax:
