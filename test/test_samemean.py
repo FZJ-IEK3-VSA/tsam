@@ -55,5 +55,37 @@ def test_samemean():
     )
 
 
+def test_scale_by_column_means_emits_future_warning_only_for_nonzero_min_columns():
+    import warnings
+
+    raw = pd.read_csv(TESTDATA_CSV, index_col=0, parse_dates=True).iloc[: 24 * 20]
+    with pytest.warns(FutureWarning, match="legacy clip bound is deprecated") as rec:
+        aggregate(
+            raw,
+            n_clusters=4,
+            period_duration=24,
+            cluster=ClusterConfig(method="hierarchical", scale_by_column_means=True),
+        )
+    messages = [str(w.message) for w in rec if issubclass(w.category, FutureWarning)]
+    assert len(messages) == 1
+    # GHI has min == 0.0 so its raw max/mean equals (max-min)/(mean-min); Load and T have min != 0.
+    assert "'GHI'" not in messages[0]
+    assert "'Load'" in messages[0]
+    assert "'T'" in messages[0]
+
+    # Zero-shifted columns (all minima == 0) do not trigger the legacy clip mismatch.
+    zero_min = raw - raw.min()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        aggregate(
+            zero_min,
+            n_clusters=4,
+            period_duration=24,
+            cluster=ClusterConfig(method="hierarchical", scale_by_column_means=True),
+        )
+    future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
+    assert future_warnings == []
+
+
 if __name__ == "__main__":
     test_samemean()

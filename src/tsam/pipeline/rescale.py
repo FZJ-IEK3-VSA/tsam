@@ -86,6 +86,7 @@ def rescale_representatives(
     # Indices for non-extreme clusters
     idx_wo_peak = np.delete(np.arange(n_clusters), extreme_cluster_idx)
     extreme_cluster_idx_arr = np.array(extreme_cluster_idx, dtype=int)
+    legacy_clip_columns: list[str] = []
 
     for ci, column in enumerate(columns):
         if column in exclude_columns:
@@ -115,6 +116,13 @@ def rescale_representatives(
             scale_ub = (
                 scale_ub * original_data[column].max() / original_data[column].mean()
             )
+            col_min = float(original_data[column].min())
+            col_max = float(original_data[column].max())
+            col_mean = float(original_data[column].mean())
+            if col_min != 0.0 and col_max > col_min and col_mean != col_min:
+                true_ub = (col_max - col_min) / (col_mean - col_min)
+                if abs(float(scale_ub) - true_ub) > 1e-12:
+                    legacy_clip_columns.append(str(column))
 
         # Shape-preserving warm start, then water-fill the residual within
         # [0, scale_ub] (see bounded_water_fill).
@@ -153,6 +161,20 @@ def rescale_representatives(
                 f"the cluster periods. The integral of the aggregated time series "
                 f"deviates by: {round(deviation_pct, 2)}%"
             )
+
+    if legacy_clip_columns:
+        warnings.warn(
+            "ClusterConfig(scale_by_column_means=True) with "
+            "preserve_column_means=True currently clips rescaled values at "
+            "`max / mean` in raw units rather than the normalized domain bound "
+            "`(max - min) / (mean - min)` for columns with a non-zero minimum "
+            f"({legacy_clip_columns}). This legacy clip bound is deprecated and "
+            "will change to `(max - min) / (mean - min)` in a future major "
+            "release; pass `preserve_column_minmax=True` if exact series "
+            "extremes are required.",
+            FutureWarning,
+            stacklevel=2,
+        )
 
     # Reshape back to 2D: (n_clusters, n_cols * n_timesteps)
     return arr.reshape(n_clusters, -1), rescale_deviations
