@@ -9,11 +9,12 @@ import logging
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, TypedDict, cast, get_args
 
 import numpy as np
 import pandas as pd
@@ -27,11 +28,16 @@ from tsam.config import (
     RepresentationMethod,
     SegmentConfig,
 )
+from tsam.metrics import chronology_statistics
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
     from tsam.result import AggregationResult
+
+TuningObjectiveName = Literal["rmse", "rmse_duration", "correlation", "combined"]
+TUNING_OBJECTIVES: tuple[str, ...] = get_args(TuningObjectiveName)
+TuningObjective = TuningObjectiveName | Callable[["AggregationResult"], float]
 
 
 class _AggregateOpts(TypedDict):
@@ -47,9 +53,110 @@ class _AggregateOpts(TypedDict):
     preserve_column_minmax: bool | list[str]
     round_decimals: int | None
     numerical_tolerance: float
+    objective: TuningObjective
 
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_objective(objective: TuningObjective, n_workers: int) -> None:
+    """Validate *objective* and ensure compatibility with *n_workers*."""
+    if isinstance(objective, str):
+        if objective not in TUNING_OBJECTIVES:
+            raise ValueError(
+                f"Unknown tuning objective {objective!r}. "
+                f"Valid options: {list(TUNING_OBJECTIVES)}"
+            )
+    elif callable(objective):
+        if n_workers > 1:
+            raise ValueError(
+                "A custom callable objective cannot be used with parallel "
+                "execution (n_jobs != 1); pass n_jobs=1 or use one of the "
+                f"built-in objective names {list(TUNING_OBJECTIVES)}."
+            )
+    else:
+        raise TypeError(
+            "objective must be a built-in objective name or a callable "
+            f"taking an AggregationResult, got {type(objective).__name__}."
+        )
+
+
+def _score_result(result: AggregationResult, objective: TuningObjective) -> float:
+    """Evaluate *objective* on *result* (lower is better)."""
+    if callable(objective):
+        return float(objective(result))
+    if objective == "rmse":
+        return float(result.accuracy.weighted_rmse)
+    if objective == "rmse_duration":
+        return float(result.accuracy.weighted_rmse_duration)
+    if objective == "correlation":
+        return (
+            0.0
+            if result.original.shape[1] < 2
+            else float(result.concurrency.correlation_error)
+        )
+    if objective == "combined":
+        rmse_dur = float(result.accuracy.weighted_rmse_duration)
+        n_cols = result.original.shape[1]
+        corr_norm = (
+            0.0
+            if n_cols < 2
+            else float(result.concurrency.correlation_error) / (n_cols - 1)
+        )
+        rmse_ts = float(result.accuracy.weighted_rmse)
+        ramp_dev = 0.0
+        if result.n_timesteps_per_period >= 2:
+            chrono = chronology_statistics(
+                {"original": result.original, "aggregated": result.reconstructed},
+                n_timesteps_per_period=result.n_timesteps_per_period,
+            )
+            ramps = chrono.xs("mean_abs_ramp", axis=1, level="statistic")
+            orig_ramps = np.asarray(ramps.loc["original"], dtype=float)
+            agg_ramps = np.asarray(ramps.loc["aggregated"], dtype=float)
+            moving = orig_ramps > 0
+            if bool(moving.any()):
+                ratio = float((agg_ramps[moving] / orig_ramps[moving]).mean())
+                ramp_dev = abs(ratio - 1.0)
+        return rmse_dur + 0.25 * corr_norm + 0.25 * rmse_ts + 0.10 * ramp_dev
+    raise ValueError(f"Unknown tuning objective {objective!r}.")
+
+
+def _history_entry(
+    n_clusters: int,
+    n_segments: int,
+    score: float,
+    result: AggregationResult,
+    objective: TuningObjective,
+) -> dict:
+    """Build a history record keeping ``rmse`` always present alongside ``score``."""
+    rmse_val = float(result.accuracy.weighted_rmse)
+    if objective == "rmse":
+        return {
+            "n_clusters": n_clusters,
+            "n_segments": n_segments,
+            "rmse": rmse_val,
+        }
+    corr_val = (
+        0.0
+        if result.original.shape[1] < 2
+        else float(result.concurrency.correlation_error)
+    )
+    return {
+        "n_clusters": n_clusters,
+        "n_segments": n_segments,
+        "rmse": rmse_val,
+        "rmse_duration": float(result.accuracy.weighted_rmse_duration),
+        "correlation_error": corr_val,
+        "score": score,
+    }
+
+
+def _objective_label(objective: TuningObjective) -> str:
+    return (
+        objective
+        if isinstance(objective, str)
+        else getattr(objective, "__name__", "custom")
+    )
 
 
 def _test_single_config_file(
@@ -99,8 +206,8 @@ def _test_single_config_file(
             round_decimals=opts["round_decimals"],
             numerical_tolerance=opts["numerical_tolerance"],
         )
-        rmse = result.accuracy.weighted_rmse
-        return (n_clusters, n_segments, rmse, result)
+        score = _score_result(result, opts["objective"])
+        return (n_clusters, n_segments, score, result)
     except Exception as e:
         logger.warning(
             "Config (n_clusters=%d, n_segments=%d) failed: %s: %s",
@@ -161,6 +268,7 @@ def _parallel_context(
         "preserve_column_minmax": aggregate_opts["preserve_column_minmax"],
         "round_decimals": aggregate_opts["round_decimals"],
         "numerical_tolerance": aggregate_opts["numerical_tolerance"],
+        "objective": aggregate_opts["objective"],
     }
 
     try:
@@ -243,8 +351,8 @@ def _test_configs(
                     round_decimals=aggregate_opts["round_decimals"],
                     numerical_tolerance=aggregate_opts["numerical_tolerance"],
                 )
-                rmse = result.accuracy.weighted_rmse
-                results.append((n_per, n_seg, rmse, result))
+                score = _score_result(result, aggregate_opts["objective"])
+                results.append((n_per, n_seg, score, result))
             except Exception as e:
                 logger.debug("Config (%d, %d) failed: %s", n_per, n_seg, e)
                 results.append((n_per, n_seg, float("inf"), None))
@@ -301,6 +409,12 @@ class TuningResult:
     history: list[dict]
     best_result: AggregationResult
     all_results: list[AggregationResult] = field(default_factory=list)
+    score: float | None = None
+    objective: str = "rmse"
+
+    def __post_init__(self) -> None:
+        if self.score is None:
+            self.score = self.rmse
 
     @property
     def summary(self) -> pd.DataFrame:
@@ -365,6 +479,34 @@ class TuningResult:
             )
 
         # Return the smallest configuration (by timesteps)
+        candidates.sort(key=lambda x: x[0])
+        return self.all_results[candidates[0][1]]
+
+    def find_by_score(self, threshold: float) -> AggregationResult:
+        """Find the smallest configuration whose tuning objective ``score <= threshold``."""
+        if not self.all_results:
+            raise ValueError(
+                "No results available. Use save_all_results=True in "
+                "find_optimal_combination() or use find_pareto_front() instead."
+            )
+        if len(self.all_results) != len(self.history):
+            raise ValueError(
+                f"Results/history mismatch: {len(self.all_results)} results vs "
+                f"{len(self.history)} history entries. This may indicate "
+                "save_all_results was not enabled."
+            )
+        candidates: list[tuple[int, int]] = []
+        for i, h in enumerate(self.history):
+            val = float(h.get("score", h["rmse"]))
+            if val <= threshold:
+                timesteps = h.get("timesteps", h["n_clusters"] * h["n_segments"])
+                candidates.append((timesteps, i))
+        if not candidates:
+            best_avail = min(float(h.get("score", h["rmse"])) for h in self.history)
+            raise ValueError(
+                f"No configuration achieves score <= {threshold}. "
+                f"Best available: {best_avail:.4f}"
+            )
         candidates.sort(key=lambda x: x[0])
         return self.all_results[candidates[0][1]]
 
@@ -491,6 +633,7 @@ def find_optimal_combination(
     preserve_column_minmax: bool | list[str] = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
+    objective: TuningObjective = "rmse",
     show_progress: bool = True,
     save_all_results: bool = False,
     n_jobs: int | None = None,
@@ -522,6 +665,13 @@ def find_optimal_combination(
             or a list of column names (see `aggregate`).
         round_decimals: Round results to this many decimal places.
         numerical_tolerance: Numerical tolerance for floating-point comparisons.
+        objective: Scoring objective to minimize across tested combinations:
+            ``"rmse"`` (default, time-step ``weighted_rmse``),
+            ``"rmse_duration"`` (duration-curve ``weighted_rmse_duration``),
+            ``"correlation"`` (Frobenius ``correlation_error``),
+            ``"combined"`` (multi-axis sum of duration, correlation, time-step
+            and ramp deviations), or a custom ``Callable[[AggregationResult], float]``
+            (sequential ``n_jobs=1`` only).
         show_progress: Show progress bar during search.
         save_all_results: If True, save all AggregationResults in the all_results
             attribute. Useful for detailed analysis but increases memory usage.
@@ -592,6 +742,9 @@ def find_optimal_combination(
         for seg_idx, per_idx in zip(pareto_points[0], pareto_points[1])
     ]
 
+    n_workers = _get_n_workers(n_jobs)
+    _validate_objective(objective, n_workers)
+
     # Bundle fixed aggregate parameters
     aggregate_opts: _AggregateOpts = {
         "period_duration": period_duration_hours,
@@ -604,9 +757,9 @@ def find_optimal_combination(
         "preserve_column_minmax": preserve_column_minmax,
         "round_decimals": round_decimals,
         "numerical_tolerance": numerical_tolerance,
+        "objective": objective,
     }
 
-    n_workers = _get_n_workers(n_jobs)
     results = _test_configs(
         configs_to_test,
         data,
@@ -618,20 +771,20 @@ def find_optimal_combination(
 
     history: list[dict] = []
     all_results: list[AggregationResult] = []
-    best_rmse = float("inf")
+    best_score = float("inf")
     best_result = None
     best_periods = 1
     best_segments = 1
 
-    for n_clusters, n_segments, rmse, result in results:
+    for n_clusters, n_segments, score, result in results:
         if result is not None:
             history.append(
-                {"n_clusters": n_clusters, "n_segments": n_segments, "rmse": rmse}
+                _history_entry(n_clusters, n_segments, score, result, objective)
             )
             if save_all_results:
                 all_results.append(result)
-            if rmse < best_rmse:
-                best_rmse = rmse
+            if score < best_score:
+                best_score = score
                 best_result = result
                 best_periods = n_clusters
                 best_segments = n_segments
@@ -642,10 +795,12 @@ def find_optimal_combination(
     return TuningResult(
         n_clusters=best_periods,
         n_segments=best_segments,
-        rmse=best_rmse,
+        rmse=float(best_result.accuracy.weighted_rmse),
         history=history,
         best_result=best_result,
         all_results=all_results,
+        score=best_score,
+        objective=_objective_label(objective),
     )
 
 
@@ -664,6 +819,7 @@ def find_pareto_front(
     preserve_column_minmax: bool | list[str] = False,
     round_decimals: int | None = None,
     numerical_tolerance: float = 1e-13,
+    objective: TuningObjective = "rmse",
     show_progress: bool = True,
     n_jobs: int | None = None,
 ) -> TuningResult:
@@ -699,6 +855,10 @@ def find_pareto_front(
             or a list of column names (see `aggregate`).
         round_decimals: Round results to this many decimal places.
         numerical_tolerance: Numerical tolerance for floating-point comparisons.
+        objective: Scoring objective to minimize at each step and complexity
+            level: ``"rmse"`` (default), ``"rmse_duration"``, ``"correlation"``,
+            ``"combined"``, or a custom ``Callable[[AggregationResult], float]``
+            (sequential ``n_jobs=1`` only).
         show_progress: Show progress bar.
         n_jobs: Number of parallel jobs for testing configurations.
             If None or 1, runs sequentially. Use -1 for all available CPUs.
@@ -753,6 +913,9 @@ def find_pareto_front(
     if max_timesteps is None:
         max_timesteps = n_timesteps
 
+    n_workers = _get_n_workers(n_jobs)
+    _validate_objective(objective, n_workers)
+
     # Bundle fixed aggregate parameters
     aggregate_opts: _AggregateOpts = {
         "period_duration": period_duration_hours,
@@ -765,9 +928,8 @@ def find_pareto_front(
         "preserve_column_minmax": preserve_column_minmax,
         "round_decimals": round_decimals,
         "numerical_tolerance": numerical_tolerance,
+        "objective": objective,
     }
-
-    n_workers = _get_n_workers(n_jobs)
 
     # If specific timesteps are provided, use targeted exploration
     if timesteps is not None:
@@ -838,39 +1000,42 @@ def _find_pareto_front_targeted(
             results_by_target[target] = []
         results_by_target[target].append(result)
 
-    # For each target, pick the best configuration (lowest RMSE)
+    # For each target, pick the best configuration
     history: list[dict] = []
     all_results: list[AggregationResult] = []
-    best_rmse = float("inf")
+    best_score = float("inf")
     best_result: AggregationResult | None = None
     best_n_clusters = 0
     best_n_segments = 0
+    objective = aggregate_opts["objective"]
 
     for target in sorted(results_by_target.keys()):
-        target_best_rmse = float("inf")
+        target_best_score = float("inf")
         target_best_result: AggregationResult | None = None
         target_best_n_per = 0
         target_best_n_seg = 0
 
-        for n_per, n_seg, rmse, agg_result in results_by_target[target]:
-            if agg_result is not None and rmse < target_best_rmse:
-                target_best_rmse = rmse
+        for n_per, n_seg, score, agg_result in results_by_target[target]:
+            if agg_result is not None and score < target_best_score:
+                target_best_score = score
                 target_best_result = agg_result
                 target_best_n_per = n_per
                 target_best_n_seg = n_seg
 
         if target_best_result is not None:
             history.append(
-                {
-                    "n_clusters": target_best_n_per,
-                    "n_segments": target_best_n_seg,
-                    "rmse": target_best_rmse,
-                }
+                _history_entry(
+                    target_best_n_per,
+                    target_best_n_seg,
+                    target_best_score,
+                    target_best_result,
+                    objective,
+                )
             )
             all_results.append(target_best_result)
 
-            if target_best_rmse < best_rmse:
-                best_rmse = target_best_rmse
+            if target_best_score < best_score:
+                best_score = target_best_score
                 best_result = target_best_result
                 best_n_clusters = target_best_n_per
                 best_n_segments = target_best_n_seg
@@ -881,10 +1046,12 @@ def _find_pareto_front_targeted(
     return TuningResult(
         n_clusters=best_n_clusters,
         n_segments=best_n_segments,
-        rmse=best_rmse,
+        rmse=float(best_result.accuracy.weighted_rmse),
         history=history,
         best_result=best_result,
         all_results=all_results,
+        score=best_score,
+        objective=_objective_label(objective),
     )
 
 
@@ -900,11 +1067,12 @@ def _find_pareto_front_steepest(
     """Find Pareto front using steepest descent exploration."""
     history: list[dict] = []
     all_results: list[AggregationResult] = []
-    best_rmse = float("inf")
+    best_score = float("inf")
     best_result: AggregationResult | None = None
     best_n_clusters = 1
     best_n_segments = 1
-    current_rmse = float("inf")
+    current_score = float("inf")
+    objective = aggregate_opts["objective"]
 
     n_clusters = 1
     n_segments = 1
@@ -913,13 +1081,18 @@ def _find_pareto_front_steepest(
     if show_progress:
         pbar = tqdm.tqdm(total=max_timesteps, desc="Building Pareto front")
 
-    def add_result(n_c: int, n_s: int, rmse: float, result: AggregationResult) -> None:
-        nonlocal best_rmse, best_result, best_n_clusters, best_n_segments, current_rmse
-        history.append({"n_clusters": n_c, "n_segments": n_s, "rmse": rmse})
+    def add_result(n_c: int, n_s: int, score: float, result: AggregationResult) -> None:
+        nonlocal \
+            best_score, \
+            best_result, \
+            best_n_clusters, \
+            best_n_segments, \
+            current_score
+        history.append(_history_entry(n_c, n_s, score, result, objective))
         all_results.append(result)
-        current_rmse = rmse
-        if rmse < best_rmse:
-            best_rmse = rmse
+        current_score = score
+        if score < best_score:
+            best_score = score
             best_result = result
             best_n_clusters = n_c
             best_n_segments = n_s
@@ -961,10 +1134,10 @@ def _find_pareto_front_steepest(
         _, _, rmse_per, result_per = results[1]
 
         gradient_seg = (
-            (current_rmse - rmse_seg) / n_clusters if rmse_seg < float("inf") else 0
+            (current_score - rmse_seg) / n_clusters if rmse_seg < float("inf") else 0
         )
         gradient_per = (
-            (current_rmse - rmse_per) / n_segments if rmse_per < float("inf") else 0
+            (current_score - rmse_per) / n_segments if rmse_per < float("inf") else 0
         )
 
         if gradient_per > gradient_seg and result_per:
@@ -1025,8 +1198,10 @@ def _find_pareto_front_steepest(
     return TuningResult(
         n_clusters=best_n_clusters,
         n_segments=best_n_segments,
-        rmse=best_rmse,
+        rmse=float(best_result.accuracy.weighted_rmse),
         history=history,
         best_result=best_result,
         all_results=all_results,
+        score=best_score,
+        objective=_objective_label(objective),
     )
