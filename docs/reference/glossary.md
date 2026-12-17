@@ -12,7 +12,7 @@ Key concepts used in the ETHOS.TSAM API:
 | **Duration Curve** | A sorted representation of values within a period (highest to lowest). Used with `use_duration_curves=True` to cluster by value distribution rather than temporal pattern. |
 | `n_clusters` | Number of clusters to create. Each cluster is represented by one typical period. |
 | `n_segments` | Number of segments per period. If not specified, equals timesteps per period (no segmentation). |
-| `period_duration` | Length of each period. Accepts int/float (hours) or pandas Timedelta strings (e.g., `24`, `'24h'`, `'1d'`). |
+| `period_duration` | Length of each period. Accepts int/float (hours) or pandas Timedelta strings (e.g., `24`, `'24h'`, `'1D'`). |
 | `temporal_resolution` | Time resolution of input data. Accepts float (hours) or pandas Timedelta strings (e.g., `1.0`, `'1h'`, `'15min'`). If not provided, inferred from the datetime index. |
 | `cluster_assignments` | Array mapping each original period to its cluster index (0 to n_clusters-1). |
 | `cluster_counts` | Dictionary mapping cluster index to occurrence count (how many original periods each cluster represents). May be fractional for partial periods. |

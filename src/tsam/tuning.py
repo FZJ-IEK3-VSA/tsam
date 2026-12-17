@@ -501,7 +501,7 @@ def find_optimal_combination(
         data_reduction: Target reduction factor (e.g., 0.01 for 1% of original size).
         period_duration: Length of each period. Accepts int/float
             hours (e.g., 24 for daily, 168 for weekly) or a pandas Timedelta
-            string (e.g., '24h', '1d', '1w').
+            string (e.g., '24h', '1D', '1W').
         temporal_resolution: Time resolution of input data. Accepts float hours
             (e.g., 1.0 for hourly, 0.25 for 15-minute) or a pandas Timedelta
             string (e.g., '1h', '15min', '30min'). If not provided, inferred
@@ -667,7 +667,7 @@ def find_pareto_front(
         data: Input time series data.
         period_duration: Length of each period. Accepts int/float
             hours (e.g., 24 for daily, 168 for weekly) or a pandas Timedelta
-            string (e.g., '24h', '1d', '1w').
+            string (e.g., '24h', '1D', '1W').
         temporal_resolution: Time resolution of input data. Accepts float hours
             (e.g., 1.0 for hourly, 0.25 for 15-minute) or a pandas Timedelta
             string (e.g., '1h', '15min', '30min'). If not provided, inferred

@@ -576,7 +576,7 @@ _NEW_KWARGS: dict[str, dict] = {
     },
     "period_duration_string": {
         "n_clusters": 8,
-        "period_duration": "1d",
+        "period_duration": "1D",
         "cluster": ClusterConfig(method="hierarchical"),
     },
     "temporal_resolution_explicit": {
