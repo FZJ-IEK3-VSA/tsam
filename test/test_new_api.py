@@ -381,6 +381,19 @@ class TestClusteringResult:
         assert json.loads(text) == clustering.to_dict()
         assert len(text.splitlines()) == len(clustering.to_dict()) + 2
 
+    def test_json_file_is_utf8(self, sample_data, tmp_path):
+        """Non-ASCII column names are written as UTF-8 and load back unchanged."""
+        from tsam import ClusteringResult
+
+        name = "Wärme 🔥"
+        data = sample_data.rename(columns={sample_data.columns[0]: name})
+        clustering = aggregate(data, n_clusters=4, weights={name: 2.0}).clustering
+        json_path = tmp_path / "clustering.json"
+        clustering.to_json(str(json_path))
+
+        assert name.encode("utf-8") in json_path.read_bytes()
+        assert ClusteringResult.from_json(str(json_path)).weights == {name: 2.0}
+
 
 class TestDeterministicPreservation:
     """Tests for deterministic clustering preservation through save/load cycles."""
