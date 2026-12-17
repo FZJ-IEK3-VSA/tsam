@@ -43,7 +43,9 @@ tsam.aggregate(
     data,
     n_clusters=8,
     cluster=ClusterConfig(representation=MinMaxMean(max_columns=["GHI"])),
-    segments=SegmentConfig(n_segments=6, representation=MinMaxMean(min_columns=["Load"])),
+    segments=SegmentConfig(
+        n_segments=6, representation=MinMaxMean(min_columns=["Load"])
+    ),
 )
 # v3: BOTH stages used {Load: min}; the cluster's {GHI: max} was discarded.
 # v4: the cluster stage uses {GHI: max}, the segment stage uses {Load: min}.
@@ -97,7 +99,7 @@ them against the cap. This is two independent changes with different scopes:
 1. **Min/max representation** (`distribution_minmax`, i.e.
    `Distribution(preserve_minmax=True)`). By code path, this affects **only**
    representations that preserve min/max — `mean`, `medoid`, `maxoid`,
-   `minmax_mean`, and plain `distribution` never execute this code. Changes:
+   `MinMaxMean(...)`, and plain `distribution` never execute this code. Changes:
     - The integral is now preserved when pinning the per-cluster min/max
       (previously it could drift by a few percent, especially without rescaling).
     - Single-value segments (`distribution_minmax` with `n_segments`) keep the
@@ -181,6 +183,7 @@ which case it was never reproducible anyway.
 |---|---|---|
 | Column in both `MinMaxMean.max_columns` and `min_columns` | silently `max` | `ValueError` |
 | `MinMaxMean` naming a column not in the data | silently ignored | `ValueError` |
+| `representation="minmax_mean"` as a bare string | silently `mean` | `ValueError`; pass `MinMaxMean(...)` |
 | `ClusterConfig.representation` with `use_duration_curves=True` | silently ignored | `UserWarning` |
 | Series length not a whole number of periods | padded silently | padded, with a `UserWarning` |
 

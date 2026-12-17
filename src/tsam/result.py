@@ -276,9 +276,9 @@ class AggregationResult:
     def n_clusters(self) -> int:
         """Number of clusters (typical periods).
 
-        Derived from the cluster_representatives DataFrame index,
-        which is the authoritative source. Note: cluster_counts may
-        have more entries than actual cluster IDs due to tsam quirks.
+        Counted from the cluster_representatives index. Empty clusters are
+        dropped when the clustering is built, so this agrees with
+        :attr:`ClusteringResult.n_clusters`.
         """
         return int(self.cluster_representatives.index.get_level_values(0).nunique())
 
@@ -561,8 +561,10 @@ def _validate_disaggregate_input(
         data = data.droplevel(list(range(2, data.index.nlevels)))
 
     # Validate cluster IDs
-    data_clusters = set(data.index.get_level_values(0).unique())
-    expected_clusters = set(clustering.cluster_assignments)
+    cluster_level = data.index.get_level_values(0)
+    unique_clusters = cluster_level.unique()
+    data_clusters = set(unique_clusters)
+    expected_clusters = clustering._cluster_id_set
     if data_clusters != expected_clusters:
         missing = expected_clusters - data_clusters
         extra = data_clusters - expected_clusters
@@ -585,12 +587,15 @@ def _validate_disaggregate_input(
         expected = clustering.n_timesteps_per_period
         kind = "timesteps"
 
-    for cluster in data.index.get_level_values(0).unique():
-        n_in_cluster = len(data.loc[cluster])
-        if n_in_cluster != expected:
-            raise ValueError(
-                f"cluster {cluster} has {n_in_cluster} {kind}, expected {expected}"
-            )
+    counts = cluster_level.value_counts()
+    mismatched = counts[counts != expected]
+    if len(mismatched):
+        # Report the first offending cluster in index order, as a row-wise scan would.
+        cluster = next(c for c in unique_clusters if c in mismatched.index)
+        raise ValueError(
+            f"cluster {cluster} has {int(mismatched[cluster])} {kind}, "
+            f"expected {expected}"
+        )
 
     return data
 
@@ -656,7 +661,7 @@ def _expand_periods(
     """
     unstacked = data.unstack(level=1)  # rows=cluster, cols=(col, timestep)
     expanded = unstacked.loc[list(cluster_assignments)]
-    expanded.index = range(len(cluster_assignments))
+    expanded.index = pd.RangeIndex(len(cluster_assignments))
     # Use level=-1 to always stack the timestep level (last), which is correct
     # even when the original columns are a MultiIndex.
     result: pd.DataFrame = expanded.stack(future_stack=True, level=-1)  # type: ignore[assignment]
@@ -806,7 +811,7 @@ class ClusteringResult:
                 and extremes_config.method in ("new_cluster", "append")
             ):
                 for extreme in extreme_periods:
-                    center_indices.append(int(extreme.step_no))
+                    center_indices.append(int(extreme.period_row_index))
 
             cluster_centers = tuple(center_indices)
 
@@ -896,10 +901,15 @@ class ClusteringResult:
 
         return tuple(assignments_list), tuple(durations_list), centers
 
+    @cached_property
+    def _cluster_id_set(self) -> frozenset[int]:
+        """Distinct cluster IDs, cached so repeated disaggregation stays cheap."""
+        return frozenset(self.cluster_assignments)
+
     @property
     def n_clusters(self) -> int:
         """Number of clusters (typical periods)."""
-        return len(set(self.cluster_assignments))
+        return len(self._cluster_id_set)
 
     @property
     def n_original_periods(self) -> int:
@@ -1224,6 +1234,8 @@ class ClusteringResult:
 
         Uses the stored cluster assignments and transfer fields to aggregate
         a different dataset with the same clustering structure deterministically.
+        Stored weights for absent columns are ignored. Columns without a stored
+        weight default to 1.0.
 
         Args:
             data: Input time series data with a datetime index. Must have the same
@@ -1249,7 +1261,7 @@ class ClusteringResult:
               without that injection.
             - **`method="append"` or `"new_cluster"` with a representation that
               is *computed* rather than *selected*** (`"mean"`, `"distribution"`,
-              `"minmax_mean"`, …). These methods move a period into its own
+              `MinMaxMean(...)`, …). These methods move a period into its own
               cluster after that period's original cluster was represented. A
               selected representation (`"medoid"`, `"maxoid"`) stores the chosen
               period's index and replays exactly; a computed one is recomputed
@@ -1323,10 +1335,14 @@ class ClusteringResult:
             representation=self.representation
         )
 
-        # Validate (and normalize) the stored weights against the new data
         from tsam.weights import validate_weights
 
-        validated_weights = validate_weights(data.columns, self.weights)
+        transfer_weights = {
+            column: weight
+            for column, weight in (self.weights or {}).items()
+            if column in data.columns
+        }
+        validated_weights = validate_weights(data.columns, transfer_weights)
 
         # Use stored segment config if available, otherwise build from transfer fields
         segments: SegmentConfig | None = None

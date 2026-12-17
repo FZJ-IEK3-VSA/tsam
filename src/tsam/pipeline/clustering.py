@@ -69,7 +69,6 @@ def cluster_periods(
     | `"maxoid"` | The real period farthest from the center. |
     | `"distribution"` | Duration-curve fit: sorts values to preserve the distribution. |
     | `"distribution_minmax"` | Like `"distribution"` but also preserves extreme values. |
-    | `"minmax_mean"` | Separate min/max/mean per column. |
     | `Distribution(...)` | Fine-grained control over distribution representation. |
     | `MinMaxMean(...)` | Fine-grained control over which columns get min/max treatment. |
 
@@ -79,7 +78,7 @@ def cluster_periods(
         cluster: Clustering configuration: ``method``, ``representation``,
             ``solver``.
         representation_dict: Per-column representation overrides (e.g. for
-            ``minmax_mean``).
+            ``MinMaxMean``).
         n_timesteps_per_period: Timesteps per period, needed by
             distribution-style representations.
         representation_candidates: Alternative columns to compute representatives
@@ -115,7 +114,6 @@ def cluster_periods(
         candidates,
         n_clusters=n_clusters,
         n_iter=_N_ITER,
-        solver=cluster.solver,
         cluster_method=cluster.method,
         representation_method=cluster.get_representation(),
         representation_dict=representation_dict,
@@ -204,7 +202,6 @@ def cluster_sorted_periods(
         n_clusters,
         cluster.method,
         n_iter=_N_ITER_SORTED,
-        solver=cluster.solver,
     )
 
     cluster_centers = []
@@ -242,6 +239,11 @@ def use_predefined_assignments(
     medoid periods (if center indices were saved) or recomputed from the new
     candidates under the same assignment.
 
+    This is the one path that does not run `assign_clusters`, so the stored
+    order is never densified. A label space with a gap is caught by
+    `representations` when centers are recomputed, but goes unchecked when
+    center indices were saved; `_drop_empty_clusters` closes it later.
+
     Args:
         candidates: Candidate period matrix for the new data.
         predef: Predefined assignments (``cluster_order`` and optional center
@@ -270,7 +272,7 @@ def use_predefined_assignments(
         centers, computed_indices = representations(
             candidates,
             predef.cluster_order,  # type: ignore[arg-type]
-            default=DEFAULT_REPRESENTATION[cluster.method],
+            default=DEFAULT_REPRESENTATION[cluster.method_name],
             representation_method=cluster.get_representation(),
             representation_dict=representation_dict,
             n_timesteps_per_period=n_timesteps_per_period,

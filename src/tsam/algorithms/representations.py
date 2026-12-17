@@ -21,8 +21,8 @@ def representations(
     """Compute each cluster's representative profile with the chosen method.
 
     Dispatches to the representation named by ``representation_method`` — a
-    string (``"mean"``, ``"medoid"``, ``"maxoid"``, ``"minmax_mean"``,
-    ``"distribution"``, ``"distribution_minmax"``) or a ``Distribution`` /
+    string (``"mean"``, ``"medoid"``, ``"maxoid"``, ``"distribution"``,
+    ``"distribution_minmax"``) or a ``Distribution`` /
     ``MinMaxMean`` object — returning one representative period per cluster, in
     cluster order.
 
@@ -48,10 +48,24 @@ def representations(
         index of the original period chosen as each representative; ``None`` for
         the other methods.
 
+    Raises:
+        ValueError: If *cluster_order* leaves a label unused. One center is
+            returned per cluster, so a gap would renumber every cluster above it
+            — callers must densify first (see
+            :func:`~tsam.algorithms.clustering.densify_labels`).
+
     Note:
         Related helpers: mean_representation, medoid_representation,
         maxoid_representation, minmax_mean_representation.
     """
+    labels = np.unique(np.asarray(cluster_order))
+    if labels.size and not np.array_equal(labels, np.arange(labels.size)):
+        raise ValueError(
+            f"cluster_order must use every label from 0 to {int(labels.max())}: "
+            f"one center is returned per cluster, so an unused label shifts every "
+            f"cluster above it and leaves the highest one without a center."
+        )
+
     cluster_center_indices = None
     if representation_method is None:
         representation_method = default
@@ -89,13 +103,6 @@ def representations(
     elif representation_method == "maxoid":
         cluster_centers, cluster_center_indices = maxoid_representation(
             candidates, cluster_order
-        )
-    elif representation_method == "minmax_mean":
-        cluster_centers = minmax_mean_representation(
-            candidates,
-            cluster_order,
-            representation_dict,  # type: ignore[arg-type]
-            n_timesteps_per_period,  # type: ignore[arg-type]
         )
     elif representation_method == "distribution":
         cluster_centers = duration_representation(

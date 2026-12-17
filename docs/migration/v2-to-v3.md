@@ -20,12 +20,12 @@ This guide covers every change you need to make.
         n_clusters=8,
         period_duration=24,
         cluster=ClusterConfig(
-            method='hierarchical',
-            representation='distribution_minmax',
+            method="hierarchical",
+            representation="distribution_minmax",
         ),
         segments=SegmentConfig(n_segments=12),
         preserve_column_means=True,
-        extremes=ExtremeConfig(max_value=['demand']),
+        extremes=ExtremeConfig(max_value=["demand"]),
     )
     representatives = result.cluster_representatives
     reconstructed = result.reconstructed
@@ -41,12 +41,12 @@ This guide covers every change you need to make.
         df,
         noTypicalPeriods=8,
         hoursPerPeriod=24,
-        clusterMethod='hierarchical',
-        representationMethod='distributionAndMinMaxRepresentation',
+        clusterMethod="hierarchical",
+        representationMethod="distributionAndMinMaxRepresentation",
         segmentation=True,
         noSegments=12,
         rescaleClusterPeriods=True,
-        addPeakMax=['demand'],
+        addPeakMax=["demand"],
     )
     representatives = agg.createTypicalPeriods()
     reconstructed = agg.predictOriginalData()
@@ -106,15 +106,16 @@ The table below maps every old parameter to its v3 equivalent.
 | `'distributionRepresentation'` | `'distribution'` |
 | `'durationRepresentation'` | `'distribution'` (both old parameters meant the same) |
 | `'distributionAndMinMaxRepresentation'` | `'distribution_minmax'` |
-| `'minmaxmeanRepresentation'` | `'minmax_mean'` |
+| `'minmaxmeanRepresentation'` | `MinMaxMean(...)`, see [typed representation objects](#typed-representation-objects) |
 
 ### Typed representation objects { #typed-representation-objects }
 
-For `distribution`, `distribution_minmax`, and `minmax_mean`
-representations, v3 offers typed objects that expose options previously
-controlled by separate parameters (`distributionPeriodWise`,
-`representationDict`). Plain string shortcuts still work for the
-common cases.
+For the distribution and min/max/mean representations, v3 offers typed objects
+that expose options previously controlled by separate parameters
+(`distributionPeriodWise`, `representationDict`). The `distribution` and
+`distribution_minmax` string shortcuts still work for the common cases;
+min/max/mean is only available as `MinMaxMean(...)`, because the columns have
+to be named.
 
 **Distribution with global scope** (`distributionPeriodWise=False`):
 
@@ -138,7 +139,7 @@ common cases.
     agg = tsam.TimeSeriesAggregation(
         df,
         noTypicalPeriods=8,
-        representationMethod='distributionRepresentation',
+        representationMethod="distributionRepresentation",
         distributionPeriodWise=False,
     )
     ```
@@ -165,7 +166,7 @@ common cases.
     agg = tsam.TimeSeriesAggregation(
         df,
         noTypicalPeriods=8,
-        representationMethod='distributionAndMinMaxRepresentation',
+        representationMethod="distributionAndMinMaxRepresentation",
         distributionPeriodWise=False,
     )
     ```
@@ -182,8 +183,8 @@ common cases.
         n_clusters=8,
         cluster=ClusterConfig(
             representation=MinMaxMean(
-                max_columns=['GHI'],
-                min_columns=['T', 'Load'],
+                max_columns=["GHI"],
+                min_columns=["T", "Load"],
             ),
         ),
     )
@@ -195,20 +196,23 @@ common cases.
     agg = tsam.TimeSeriesAggregation(
         df,
         noTypicalPeriods=8,
-        representationMethod='minmaxmeanRepresentation',
-        representationDict={'GHI': 'max', 'T': 'min', 'Wind': 'mean', 'Load': 'min'},
+        representationMethod="minmaxmeanRepresentation",
+        representationDict={"GHI": "max", "T": "min", "Wind": "mean", "Load": "min"},
     )
     ```
 
 Columns not listed in `max_columns` or `min_columns` default to mean.
 
 !!! note
-    The string shortcuts `"distribution"`, `"distribution_minmax"`, and
-    `"minmax_mean"` remain valid and are equivalent to:
+    The string shortcuts `"distribution"` and `"distribution_minmax"` remain
+    valid and are equivalent to:
 
     - `"distribution"` -> `Distribution()`
     - `"distribution_minmax"` -> `Distribution(preserve_minmax=True)`
-    - `"minmax_mean"` -> `MinMaxMean()` (all columns default to mean)
+
+    The `"minmax_mean"` string raises a `ValueError`: it cannot name the
+    columns that keep their min or max, and it used to fall back to the plain
+    mean. Use `MinMaxMean(...)` instead.
 
 ### Extreme method values { #extreme-method-values }
 
@@ -294,6 +298,7 @@ In v3 this is a single method call:
     result.clustering.to_json("clustering.json")
 
     from tsam import ClusteringResult
+
     clustering = ClusteringResult.from_json("clustering.json")
     result = clustering.apply(df)
     ```
@@ -316,12 +321,12 @@ Plotting has moved from `matplotlib` to `plotly`.
 Instead of calling separate functions, use the `result.plot` accessor:
 
 ```python
-result.plot.compare()               # Duration curves: original vs reconstructed
-result.plot.residuals()             # Reconstruction errors
-result.plot.heatmap()               # Heatmap of cluster representatives
-result.plot.cluster_assignments()   # Period-to-cluster mapping
-result.plot.cluster_counts()       # Cluster occurrence counts
-result.plot.accuracy()              # Accuracy metrics bar chart
+result.plot.compare()  # Duration curves: original vs reconstructed
+result.plot.residuals()  # Reconstruction errors
+result.plot.heatmap()  # Heatmap of cluster representatives
+result.plot.cluster_assignments()  # Period-to-cluster mapping
+result.plot.cluster_counts()  # Cluster occurrence counts
+result.plot.accuracy()  # Accuracy metrics bar chart
 ```
 
 ## Hyperparameter tuning
@@ -347,7 +352,7 @@ The `HyperTunedAggregations` class is replaced by two functions in
     segments = result.n_segments
     periods = result.n_clusters
     rmse = result.rmse
-    best = result.best_result          # AggregationResult
+    best = result.best_result  # AggregationResult
     ```
 
 === "v2 (old)"
@@ -382,8 +387,8 @@ The `HyperTunedAggregations` class is replaced by two functions in
         cluster=ClusterConfig(method="hierarchical"),
         segment_representation="mean",
     )
-    print(pareto.summary)              # DataFrame of all tested configs
-    pareto.plot()                      # Interactive Plotly visualization
+    print(pareto.summary)  # DataFrame of all tested configs
+    pareto.plot()  # Interactive Plotly visualization
     ```
 
 === "v2 (old)"
