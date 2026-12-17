@@ -502,10 +502,12 @@ class TestTransferExactness:
       stored and the replay picks the same period back out.
     - A **computing** representation builds new values, so the replay
       recomputes them from the stored assignment.
-    - `append` and `new_cluster` move a period into a cluster of its own
-      *after* the representatives were computed, so the stored assignment no
-      longer describes what those representatives were built from. Recomputing
-      from it gives a different answer; replaying a stored index does not.
+    - `append` takes the extreme periods out *before* clustering, so no period
+      moves once the representatives are computed.
+    - `new_cluster` then moves periods into the extreme clusters *after* the
+      representatives were computed, so the stored assignment no longer
+      describes what those representatives were built from. Recomputing from
+      it gives a different answer; replaying a stored index does not.
     - `replace` moves no period between clusters. The assignment still
       describes the representatives, and the values it splices in are stored
       as `(cluster, column, period)` injections and replayed on the new data,
@@ -514,7 +516,7 @@ class TestTransferExactness:
     The rule that falls out — and what this class pins down in both
     directions, including whether `apply()` warns:
 
-        exact  <=>  no extremes, or method="replace", or a selecting representation
+        exact  <=>  method != "new_cluster", or a selecting representation
     """
 
     @staticmethod
@@ -583,9 +585,19 @@ class TestTransferExactness:
         assert not warned
 
     @pytest.mark.parametrize("representation", COMPUTING_REPRESENTATIONS)
-    @pytest.mark.parametrize("extreme_method", ["append", "new_cluster"])
-    def test_moving_methods_do_not_replay_a_computed_representation(
-        self, input_data, extreme_method, representation
+    def test_append_replays_even_when_the_representation_is_computed(
+        self, input_data, representation
+    ):
+        """The extremes never joined a regular cluster, so nothing moved."""
+        exact, warned = self._replay(
+            input_data, representation=representation, extreme_method="append"
+        )
+        assert exact
+        assert not warned
+
+    @pytest.mark.parametrize("representation", COMPUTING_REPRESENTATIONS)
+    def test_new_cluster_does_not_replay_a_computed_representation(
+        self, input_data, representation
     ):
         """The one inexact corner — asserted, not just documented.
 
@@ -597,7 +609,7 @@ class TestTransferExactness:
         exact, warned = self._replay(
             input_data,
             representation=representation,
-            extreme_method=extreme_method,
+            extreme_method="new_cluster",
         )
         assert not exact
         assert warned

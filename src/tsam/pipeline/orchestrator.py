@@ -20,7 +20,6 @@ from typing import cast
 import numpy as np
 import pandas as pd
 
-from tsam.algorithms.clustering import densify_labels
 from tsam.config import Distribution, MinMaxMean
 from tsam.options import options
 from tsam.pipeline.accuracy import reconstruct
@@ -94,85 +93,28 @@ def _count_occurrences(cluster_order: np.ndarray, n_clusters: int) -> dict[int, 
     return occurrences
 
 
-def _drop_empty_clusters(
-    cluster_periods_list: list[np.ndarray],
-    cluster_order: np.ndarray,
-    extreme_cluster_idx: list[int],
-    cluster_center_indices: list[int] | None,
-) -> tuple[list[np.ndarray], np.ndarray, list[int], list[int] | None]:
-    """Remove clusters that ended up representing no periods, and close the gap.
+def _check_no_empty_clusters(cluster_order: np.ndarray, n_clusters: int) -> None:
+    """Assert that every cluster represents at least one period.
 
-    Extreme periods are the only source. Both ``method="append"`` and
-    ``method="new_cluster"`` move every extreme period into a cluster of its
-    own, so a small cluster whose members all turn out extreme is left with
-    nothing; ``new_cluster`` pulls neighbours away on top of that. It takes a
-    computed representation, though: an extreme whose profile equals a center
-    is skipped as redundant, so under ``medoid`` the medoid member always stays
-    behind.
+    Cluster ids are positions downstream: an unused id puts every cluster
+    above it out of step with its representative, or leaves a typical period
+    that represents no periods. No stage may produce one. Clustering hands back
+    a dense label space, the transfer path rejects a stored assignment with a
+    gap (`use_predefined_assignments`), and extremes are held out of
+    clustering, with an anchor per regular cluster that ``new_cluster`` may
+    not take (`_cluster_carving_extremes`).
 
-    Cluster ids are positions downstream, so an unused id has to go: an
-    interior one puts every cluster above it out of step with its
-    representative, and a trailing one leaves a center that surfaces as a
-    typical period representing no periods. Nothing is lost by dropping it,
-    though the run then returns fewer typical periods than ``n_clusters``
-    asked for.
-
-    Not sources: ``method="replace"`` edits centers without touching the
-    assignment, clustering hands back a dense label space already, and a
-    stored assignment on the transfer path is rejected if it leaves a cluster
-    empty (`use_predefined_assignments`) rather than repaired here.
-
-    Returns:
-        The inputs with empty clusters removed and every id renumbered, or the
-        inputs unchanged when no cluster is empty.
+    Raises:
+        RuntimeError: If a cluster is empty or a label has no representative.
+            Either is a bug in tsam, not a problem with the input.
     """
-    n_clusters = len(cluster_periods_list)
-
-    # The ids that still hold at least one period, ascending.
-    labels = np.asarray(cluster_order).ravel()
-    kept_ids = sorted({int(label) for label in labels})
-
-    # Every id below indexes cluster_periods_list, so one out of range means
-    # labels and representatives have gone out of step.
-    outside = [old_id for old_id in kept_ids if not 0 <= old_id < n_clusters]
-    if outside:
-        raise ValueError(
-            f"cluster_order holds labels outside range(0, {n_clusters}): "
-            f"{outside}. Every label names a representative by position, so a "
-            f"label without one can be neither kept nor dropped."
+    used = {int(label) for label in np.asarray(cluster_order).ravel()}
+    if used != set(range(n_clusters)):
+        raise RuntimeError(
+            f"Internal error: cluster labels {sorted(used)} do not match the "
+            f"{n_clusters} representatives. Please report this at "
+            f"https://github.com/FZJ-IEK3-VSA/tsam/issues."
         )
-
-    # Already dense: nothing to drop, so hand the inputs straight back.
-    if kept_ids == list(range(n_clusters)):
-        return (
-            cluster_periods_list,
-            cluster_order,
-            extreme_cluster_idx,
-            cluster_center_indices,
-        )
-
-    # Old id -> new id, for the structures that store ids rather than labels.
-    renumbered = {old_id: new_id for new_id, old_id in enumerate(kept_ids)}
-
-    kept_periods = [cluster_periods_list[old_id] for old_id in kept_ids]
-
-    # Same renumbering rule as the clustering stage, so both close a gap the
-    # same way; the parallel structures are what make this stage different.
-    dense_order = densify_labels(cluster_order)
-
-    dense_extreme_idx = [renumbered[old_id] for old_id in extreme_cluster_idx]
-
-    # Center indices cover only the clusters clustering produced; the extremes
-    # get theirs appended later and always hold their own period.
-    kept_center_indices = None
-    if cluster_center_indices is not None:
-        kept_center_indices = [
-            cluster_center_indices[old_id]
-            for old_id in kept_ids
-            if old_id < len(cluster_center_indices)
-        ]
-
-    return kept_periods, dense_order, dense_extreme_idx, kept_center_indices
 
 
 def _profiles_for_extremes(prepared: PreparedData) -> pd.DataFrame:
@@ -186,82 +128,120 @@ def _profiles_for_extremes(prepared: PreparedData) -> pd.DataFrame:
     return prepared.period_profiles.profiles_dataframe
 
 
-def _resolve_preserve_n_clusters(
+def _resolve_carved_extremes(
     cfg: PipelineConfig,
     profiles_for_extremes: pd.DataFrame,
-) -> tuple[bool, list[ExtremePeriod] | None, list[int]]:
-    """Set up the opt-in preserve_n_clusters path, or report it does not apply.
+    n_candidates: int,
+) -> tuple[int | None, list[ExtremePeriod] | None, list[int]]:
+    """Detect ``append``/``new_cluster`` extremes up front, so clustering can skip them.
 
-    Active only for from-scratch runs whose ``ExtremeConfig`` requests
-    ``preserve_n_clusters`` with an ``append``/``new_cluster`` method. Detects the
-    distinct extremes up front with ``cluster_centers=None``, so the "already a
-    center" dedup never fires and the carved count is a pure function of the
-    config.
+    Extreme periods are never clustered: they are detected first, held out of
+    clustering and added back as clusters of their own. A regular cluster
+    therefore never counts an extreme period as a member, so moving the
+    extremes into their own clusters cannot empty it, and its representative
+    is computed from the periods it keeps. Detection runs with
+    ``cluster_centers=None``: an extreme cannot coincide with a regular center
+    when it is not clustered.
+
+    ``preserve_n_clusters`` only decides the budget: ``n_clusters`` regular
+    clusters plus the ``D`` distinct extremes by default, or ``n_clusters - D``
+    regular clusters so the total is exactly ``n_clusters``.
+
+    Active for from-scratch runs with an ``append``/``new_cluster`` method that
+    find at least one extreme. ``replace`` integrates into existing clusters,
+    and the transfer path replays a stored assignment, so neither carves.
 
     Returns:
-        ``(active, predetected_extremes, extreme_row_indices)``. ``active`` is False
-        when the path does not apply or no extremes are detected.
+        ``(n_regular, predetected_extremes, extreme_row_indices)``.
+        ``n_regular`` is the number of regular clusters to form, or ``None``
+        when the path does not apply.
 
     Raises:
-        ValueError: if the distinct extremes leave no budget for regular clusters
-            (``n_clusters - D < 1``).
+        ValueError: With ``preserve_n_clusters``, if the distinct extremes leave
+            no budget for regular clusters (``n_clusters - D < 1``) or fewer
+            non-extreme periods than regular clusters.
     """
     if (
         cfg.predef is not None
         or cfg.extremes is None
-        or not cfg.extremes.preserve_n_clusters
         or cfg.extremes.method not in ("append", "new_cluster")
     ):
-        return False, None, []
+        return None, None, []
 
     predetected_extremes = detect_extreme_periods(profiles_for_extremes, cfg.extremes)
     extreme_row_indices = [
         int(extreme.period_row_index) for extreme in predetected_extremes
     ]
     n_distinct_extremes = len(extreme_row_indices)
-    if n_distinct_extremes and cfg.n_clusters - n_distinct_extremes < 1:
-        raise ValueError(
-            f"preserve_n_clusters requires n_clusters ({cfg.n_clusters}) to exceed the "
-            f"number of distinct extreme periods ({n_distinct_extremes}); reduce "
-            f"extreme columns or raise n_clusters."
-        )
     if n_distinct_extremes == 0:
-        return False, None, []
-    return True, predetected_extremes, extreme_row_indices
+        return None, None, []
+
+    n_remaining = n_candidates - n_distinct_extremes
+    if cfg.extremes.preserve_n_clusters:
+        n_regular = cfg.n_clusters - n_distinct_extremes
+        if n_regular < 1:
+            raise ValueError(
+                f"preserve_n_clusters requires n_clusters ({cfg.n_clusters}) to "
+                f"exceed the number of distinct extreme periods "
+                f"({n_distinct_extremes}); reduce extreme columns or raise "
+                f"n_clusters."
+            )
+        if n_regular > n_remaining:
+            raise ValueError(
+                f"preserve_n_clusters: {n_remaining} non-extreme periods cannot "
+                f"form {n_regular} regular clusters, so exactly n_clusters typical "
+                f"periods cannot be guaranteed; lower n_clusters."
+            )
+    else:
+        # Every remaining period can be at most one cluster: asking for more
+        # would only make clustering fail on data that is otherwise valid.
+        n_regular = min(cfg.n_clusters, n_remaining)
+    return n_regular, predetected_extremes, extreme_row_indices
 
 
 def _cluster_carving_extremes(
     run_clustering,
     candidates: np.ndarray,
-    n_clusters: int,
+    n_regular: int,
     extreme_row_indices: list[int],
     rep_candidates: np.ndarray | None,
+    *,
+    strict: bool,
 ) -> tuple[list, list[int] | None, np.ndarray, list[int]]:
-    """Cluster the non-extreme periods into ``n_clusters - D`` groups.
+    """Cluster the non-extreme periods into ``n_regular`` groups.
 
     Excludes ``extreme_row_indices``, clusters the rest via ``run_clustering``, and
     maps the subset assignments and center indices back to original period
     coordinates. Extreme positions get a placeholder id that `add_extreme_periods`
-    overwrites when it adds the extremes back, giving a final total of exactly
-    ``n_clusters``.
+    overwrites when it adds the extremes back.
+
+    Each regular cluster also gets an anchor: a member that ``new_cluster``'s
+    reassignment may not take, so the cluster can never be emptied. It is the
+    stored center for a selected representation (medoid, maxoid) and otherwise
+    the member closest to the cluster centroid, in the space clustering used.
+
+    Args:
+        strict: Raise if clustering leaves clusters empty, instead of returning
+            fewer (the caller warns). ``preserve_n_clusters`` promises an exact
+            count, so it is strict.
 
     Returns:
         ``(cluster_centers, cluster_center_indices, cluster_order,
-        regular_reps)`` — ``regular_reps[k]`` is an original period index that
-        stays in regular cluster ``k`` (used to keep the cluster non-empty).
+        regular_reps)`` — ``regular_reps[k]`` is the original period index that
+        anchors regular cluster ``k``.
     """
-    n_regular = n_clusters - len(extreme_row_indices)
     mask = np.ones(candidates.shape[0], dtype=bool)
     mask[extreme_row_indices] = False
     original_indices = np.where(mask)[0]
+    subset_candidates = candidates[mask]
     subset_rep = rep_candidates[mask] if rep_candidates is not None else None
     cluster_centers, subset_center_indices, subset_order = run_clustering(
-        candidates[mask], n_regular, subset_rep
+        subset_candidates, n_regular, subset_rep
     )
     subset_order = np.asarray(subset_order)
     # Clustering drops the clusters it leaves empty, which would silently break
     # the exact-count promise.
-    if len(cluster_centers) < n_regular:
+    if strict and len(cluster_centers) < n_regular:
         raise ValueError(
             f"preserve_n_clusters: clustering the non-extreme periods produced "
             f"{len(cluster_centers)} non-empty clusters instead of {n_regular}, so "
@@ -273,16 +253,20 @@ def _cluster_carving_extremes(
     cluster_order[mask] = subset_order
     cluster_order[extreme_row_indices] = 0
 
+    cluster_center_indices: list[int] | None
     if subset_center_indices is not None:
         regular_reps = [int(original_indices[j]) for j in subset_center_indices]
-        cluster_center_indices: list[int] | None = regular_reps
+        cluster_center_indices = regular_reps
     else:
         cluster_center_indices = None
-        # Labels are dense after the check above, so every cluster has a member.
-        regular_reps = [
-            int(original_indices[np.flatnonzero(subset_order == k)[0]])
-            for k in range(n_regular)
-        ]
+        # Clustering hands back a dense label space, so every cluster has a
+        # member to anchor it.
+        regular_reps = []
+        for k in range(len(cluster_centers)):
+            members = np.flatnonzero(subset_order == k)
+            profiles = subset_candidates[members]
+            distances = ((profiles - profiles.mean(axis=0)) ** 2).sum(axis=1)
+            regular_reps.append(int(original_indices[members[np.argmin(distances)]]))
     return cluster_centers, cluster_center_indices, cluster_order, regular_reps
 
 
@@ -641,10 +625,10 @@ def cluster_candidates(
     - [`use_predefined_assignments`][tsam.pipeline.clustering.use_predefined_assignments]
       — the transfer path, replaying a stored clustering on new data.
 
-    ``ExtremeConfig.preserve_n_clusters`` wraps the first two: the extremes are
-    detected before clustering and held back, so the periods that remain are
-    grouped into ``n_clusters - D`` clusters and the extremes fill the rest of
-    the budget in the next phase.
+    With ``append``/``new_cluster`` extremes, the first two run on the
+    non-extreme periods only: the extremes are detected before clustering and
+    held back, and the next phase adds them as clusters of their own (see
+    `_resolve_carved_extremes`).
 
     Any period-sum features appended for the clustering distance are trimmed
     off the representatives afterwards. The representatives stay in weighted
@@ -663,8 +647,8 @@ def cluster_candidates(
         prepared.attribute_columns, cluster_representation
     )
 
-    preserve_n_clusters, predetected_extremes, extreme_row_indices = (
-        _resolve_preserve_n_clusters(cfg, _profiles_for_extremes(prepared))
+    n_regular, predetected_extremes, extreme_row_indices = _resolve_carved_extremes(
+        cfg, _profiles_for_extremes(prepared), candidates.shape[0]
     )
 
     def _run_clustering(
@@ -713,7 +697,7 @@ def cluster_candidates(
         if candidates.shape[1] != prepared.n_feature_cols:
             rep_candidates = candidates[:, : prepared.n_feature_cols]
 
-        if preserve_n_clusters:
+        if n_regular is not None:
             (
                 cluster_centers,
                 cluster_center_indices,
@@ -722,9 +706,10 @@ def cluster_candidates(
             ) = _cluster_carving_extremes(
                 _run_clustering,
                 candidates,
-                cfg.n_clusters,
+                n_regular,
                 extreme_row_indices,
                 rep_candidates,
+                strict=cfg.extremes is not None and cfg.extremes.preserve_n_clusters,
             )
         else:
             cluster_centers, cluster_center_indices, cluster_order = _run_clustering(
@@ -747,8 +732,9 @@ def cluster_candidates(
     # fewer distinct period shapes than clusters, some methods leave one empty.
     # `assign_clusters` drops those so ids stay usable as positions, which makes
     # the shortfall invisible unless it is said out loud.
-    # The carved path asks for fewer clusters, and raises itself on a shortfall.
-    n_requested = cfg.n_clusters - len(extreme_row_indices)
+    # The carved path asks for n_regular clusters, and raises itself on a
+    # shortfall when it promised an exact count.
+    n_requested = n_regular if n_regular is not None else cfg.n_clusters
     if cfg.predef is None and len(cluster_periods_list) < n_requested:
         warnings.warn(
             f"Clustering produced {len(cluster_periods_list)} non-empty clusters "
@@ -833,29 +819,13 @@ def refine_representatives(
             predetected=assignment.predetected_extremes,
         )
         cluster_order = np.asarray(extended_order)
-        # The carved path clustered without the extremes, so every regular
-        # cluster is handed back one period that is guaranteed to stay in it.
-        # This runs before the drop below, and is what keeps it a no-op here:
-        # preserve_n_clusters promises exactly n_clusters, so it cannot afford
-        # to have one dropped.
+        # The carved path clustered without the extremes, so `append` takes no
+        # member from a regular cluster. `new_cluster` may still pull members
+        # into an extreme cluster, but never a cluster's anchor: it is handed
+        # back here, so every regular cluster keeps at least one period.
         if assignment.regular_reps is not None:
             for cluster_id, period in enumerate(assignment.regular_reps):
                 cluster_order[period] = cluster_id
-
-        # Extremes are the only way to empty a cluster: clustering returns a
-        # dense label space, and the transfer path validates its stored one.
-        # Every id below indexes into cluster_periods_list.
-        (
-            cluster_periods_list,
-            cluster_order,
-            extreme_cluster_idx,
-            cluster_center_indices,
-        ) = _drop_empty_clusters(
-            cluster_periods_list,
-            cluster_order,
-            extreme_cluster_idx,
-            cluster_center_indices,
-        )
     else:
         if cfg.predef is not None and cfg.predef.extreme_cluster_idx is not None:
             extreme_cluster_idx = list(cfg.predef.extreme_cluster_idx)
@@ -868,6 +838,9 @@ def refine_representatives(
             # The stored ids name every cluster the original run injected into;
             # on this run only those that received an injection are extreme.
             extreme_cluster_idx = list(dict.fromkeys(injected_clusters))
+
+    # Every id below indexes into cluster_periods_list.
+    _check_no_empty_clusters(cluster_order, len(cluster_periods_list))
 
     # Unweight all representatives (regular + extreme) — remove weights
     # before downstream steps (rescale, denorm) which expect unweighted data.

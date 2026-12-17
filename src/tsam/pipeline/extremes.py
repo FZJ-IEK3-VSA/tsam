@@ -24,9 +24,9 @@ def detect_extreme_periods(
     Detection is a pure function of the period profiles (per-column
     ``idxmax``/``idxmin`` on the value or the period mean), so it can run before
     clustering or after it. Passing ``cluster_centers=None`` disables the "already
-    a center" dedup, which the preserve_n_clusters path relies on: the detected
-    periods are excluded from clustering, so they can never coincide with a
-    regular center.
+    a center" dedup, as ``append``/``new_cluster`` do: they detect before
+    clustering and exclude the detected periods from it, so an extreme can never
+    coincide with a regular center.
 
     Args:
         profiles_df: Period profiles (weighted if weights are active).
@@ -108,9 +108,10 @@ def add_extreme_periods(
     | `"new_cluster"` | Like append, but also reassign nearby periods to the new cluster. |
     | `"replace"` | Overwrite the relevant column values in the nearest existing center. |
 
-    ``ExtremeConfig.preserve_n_clusters`` instead carves the extremes out of the
-    budget so the total stays exactly ``n_clusters``; that path detects extremes
-    up front and passes them in via ``predetected``.
+    ``append`` and ``new_cluster`` detect the extremes before clustering, which
+    then runs on the other periods only, and pass them in via ``predetected``
+    (see `_resolve_carved_extremes`). The ``cluster_order`` they hand in holds a
+    placeholder at each extreme period, overwritten here.
 
     Args:
         profiles_df: Period profiles (weighted if weights are active), searched
@@ -119,10 +120,10 @@ def add_extreme_periods(
         cluster_order: Per-period cluster assignment, updated in place for the
             chosen method.
         extremes: Which extremes to preserve and how to integrate them.
-        predetected: Extremes already found by `detect_extreme_periods`, reused
-            instead of re-detecting. The preserve_n_clusters path passes them so
-            the same periods size the budget and are added back. When ``None``,
-            detection runs here as before.
+        predetected: Extremes already found by `detect_extreme_periods` before
+            clustering, reused so the periods held out of clustering are the
+            ones added back. When ``None`` (``replace``, or no extremes found),
+            detection runs here.
 
     Returns:
         ``(new_cluster_centers, new_cluster_order, extreme_cluster_idx,

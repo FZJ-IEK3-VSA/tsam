@@ -644,6 +644,13 @@ class ExtremeConfig:
             - "append": Add extreme periods as additional cluster centers
             - "replace": Replace the nearest cluster center with the extreme
             - "new_cluster": Add as new cluster and reassign affected periods
+
+            With "append" and "new_cluster", the extreme periods are detected
+            before clustering and left out of it, then added back as clusters
+            of their own. No regular cluster counts an extreme period as a
+            member, and none is ever left empty: "new_cluster" may pull
+            periods into an extreme cluster, but each regular cluster keeps at
+            least the member closest to its center.
         max_value: Column names where the maximum value should be preserved. The
             entire period containing that single extreme value becomes an extreme
             period. Example: ["electricity_demand"] to preserve peak demand hour.
@@ -654,17 +661,18 @@ class ExtremeConfig:
         min_period: Column names where the period with minimum mean should be
             preserved. Example: ["wind_generation"] to preserve lowest wind day.
         preserve_n_clusters: If True, the aggregation returns exactly ``n_clusters``
-            typical periods regardless of the data (opt-in). Extreme periods are
-            carved from the budget: the distinct extreme periods are detected up
-            front and excluded from clustering, the rest are clustered into
-            ``n_clusters - n_distinct_extremes``, and the extremes are added back
-            as their own clusters. This makes the count a pure function of the
-            config so results from independent datasets can be stacked/aligned.
-            Applies to ``method="append"`` and ``"new_cluster"`` and requires
+            typical periods regardless of the data (opt-in): the non-extreme
+            periods are clustered into ``n_clusters - n_distinct_extremes``
+            regular clusters, and the extremes fill the rest of the budget.
+            This makes the count a pure function of the config so results from
+            independent datasets can be stacked/aligned. Applies to
+            ``method="append"`` and ``"new_cluster"`` and requires
             ``n_clusters`` to exceed the number of distinct extreme periods. It
             is a no-op for ``method="replace"`` (which never adds clusters, so it
             is already count-stable) and emits a warning there. Default False
-            preserves the historical (data-dependent, ``n_clusters + k``) count.
+            clusters into ``n_clusters`` regular clusters and adds the extremes
+            on top: ``n_clusters + n_distinct_extremes`` in total, where an
+            extreme period shared by several columns counts once.
     """
 
     method: ExtremeMethod = "append"

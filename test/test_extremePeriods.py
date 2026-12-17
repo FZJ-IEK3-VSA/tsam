@@ -78,13 +78,14 @@ def test_extremePeriods():
     )
 
 
-def test_new_cluster_emptying_a_regular_cluster():
-    """`new_cluster` can absorb every period of a regular cluster.
+def test_new_cluster_cannot_empty_a_regular_cluster():
+    """`new_cluster` may not absorb every period of a regular cluster.
 
-    The emptied cluster is then missing from the occurrence counts, which used
-    to leave rescaling with a weighting vector too short to index by cluster id
-    (issue #478). Such a cluster is now dropped before rescaling runs, so the
-    label space stays dense; test_empty_clusters.py covers that invariant.
+    This configuration used to: the distribution_minmax representatives are so
+    far from every real period that each member of one cluster looked closer to
+    the peak-Load extreme, and the emptied cluster was dropped (issue #478).
+    Every regular cluster now keeps an anchor the reassignment may not take,
+    so all 8 survive next to the 2 extremes.
     """
     raw = pd.read_csv(TESTDATA_CSV, index_col=0)
 
@@ -100,11 +101,8 @@ def test_new_cluster_emptying_a_regular_cluster():
         ),
     )
 
-    # Two extremes on top of 8 clusters would be 10; one fewer means a regular
-    # cluster lost every period to them and was dropped.
-    assert aggregation.n_clusters < 10, (
-        "expected this configuration to empty a regular cluster"
-    )
+    assert aggregation.n_clusters == 10
+    assert set(aggregation.cluster_assignments) == set(range(10))
 
     reconstructed = aggregation.reconstructed
     np.testing.assert_array_almost_equal(

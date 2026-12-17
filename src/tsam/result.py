@@ -1130,21 +1130,18 @@ class ClusteringResult:
                 "transfer uses the stored cluster centers directly, without it. "
                 "Re-run the original aggregation for an exact transfer"
             )
-        if (
-            self.extremes_config.method == "append"
-            and self.extremes_config.preserve_n_clusters
-        ):
+        if self.extremes_config.method == "append":
             # The extremes were taken out before clustering, so no period moves
             # after the representatives are computed.
             return None
         if self.cluster_centers is None:
             return (
-                f"the {self.extremes_config.method!r} extreme method moves a "
-                "period into its own cluster after that period's original "
-                "cluster was represented, and this representation is computed "
-                "from the cluster members rather than stored as a period index. "
-                "A transfer therefore recomputes that one cluster without the "
-                "moved period. Use a 'medoid' or 'maxoid' representation for an "
+                f"the {self.extremes_config.method!r} extreme method moves "
+                "periods into the extreme clusters after the clusters they left "
+                "were represented, and this representation is computed from the "
+                "cluster members rather than stored as a period index. A "
+                "transfer therefore recomputes those clusters without the moved "
+                "periods. Use a 'medoid' or 'maxoid' representation for an "
                 "exact transfer"
             )
         return None
@@ -1300,19 +1297,19 @@ class ClusteringResult:
             |---|---|---|
             | none | exact | exact |
             | `"replace"` | exact | exact |
-            | `"append"` with `preserve_n_clusters=True` | exact | exact |
-            | `"append"`, `"new_cluster"` | exact | **differs**, warns |
+            | `"append"` | exact | exact |
+            | `"new_cluster"` | exact | **differs**, warns |
 
             `"medoid"` and `"maxoid"` name an existing period, so the index is
             stored and the replay picks the same period back out. The others
             build new values, which the replay recomputes from the stored
-            assignment — and `"append"`/`"new_cluster"` moved a period into a
-            cluster of its own *after* the representatives were computed, so
-            that assignment no longer describes what they were built from. One
-            cluster therefore differs, and with `preserve_column_means=True`
-            the rescaling spreads the difference across every cluster. For an
-            exact transfer with these methods, use `"medoid"` or `"maxoid"`.
-            `"append"` with `preserve_n_clusters=True` is exact either way: the
+            assignment — and `"new_cluster"` moves periods into the extreme
+            clusters *after* the representatives were computed, so that
+            assignment no longer describes what they were built from. The
+            clusters they left therefore differ, and with
+            `preserve_column_means=True` the rescaling spreads the difference
+            across every cluster. For an exact transfer with `"new_cluster"`,
+            use `"medoid"` or `"maxoid"`. `"append"` is exact either way: the
             extremes are taken out before clustering, so no period moves
             afterwards.
 

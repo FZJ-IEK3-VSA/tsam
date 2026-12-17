@@ -68,23 +68,12 @@ def _parametrized_cases():
     ]
 
 
-_APPEND_SHIFTS_MEAN = (
-    "extremes='append' moves a period out of its original cluster *after* the "
-    "centers were computed, so the stored center includes a period the stored "
-    "assignment excludes. With a medoid representation the center index is "
-    "stored and replays exactly; with a mean representation the center is "
-    "recomputed from the post-move assignment and differs."
-)
-
-
 # Configurations a stored ``ClusteringResult`` cannot replay exactly. Keyed by
 # config id, so they apply to that configuration on every dataset. These are
 # defects this test found, not documented limitations. ('replace' used to sit
-# here too; it now stores its injections and replays exactly.)
-_TRANSFER_NOT_EXACT: dict[str, str] = {
-    "kmeans_extremes_append": _APPEND_SHIFTS_MEAN,
-    "averaging_extremes_append": _APPEND_SHIFTS_MEAN,
-}
+# here too; it now stores its injections and replays exactly. So did 'append'
+# with a computed representation; it now clusters without the extremes.)
+_TRANSFER_NOT_EXACT: dict[str, str] = {}
 
 
 def _apply_cases():
