@@ -90,13 +90,15 @@ class ExtremePeriod:
             raise AssertionError(
                 f"unhandled kind: {kind!r}. Only {ExtremeKind!r} is handled."
             )
+        # Period profiles are indexed by period number, so the label
+        # `idxmax`/`idxmin` returns is the row index; the stubs only know it
+        # as a Hashable.
+        period_row_index = int(cast("int", row_label))
         return cls(
             column=column,
             kind=kind,
-            # Period profiles are indexed by period number, so the label
-            # `idxmax`/`idxmin` returns is the row index.
-            period_row_index=int(row_label),
-            profile=np.asarray(profiles_df.loc[row_label, :].values),
+            period_row_index=period_row_index,
+            profile=np.asarray(profiles_df.loc[period_row_index, :].values),
         )
 
 
