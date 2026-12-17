@@ -12,7 +12,6 @@ import numpy as np
 import pandas as pd
 
 from tsam.commons import (
-    dumps_compact_json,
     infer_resolution,
     time_index_from_dict,
     time_index_to_dict,
@@ -670,20 +669,6 @@ def _expand_periods(
     return result
 
 
-def _segment_assignments_from_durations(
-    segment_durations: tuple[tuple[int, ...], ...],
-) -> tuple[tuple[int, ...], ...]:
-    """Expand per-segment durations into a per-timestep segment index.
-
-    ``(2, 3)`` becomes ``(0, 0, 1, 1, 1)``: each segment index repeated for
-    as many timesteps as the segment lasts.
-    """
-    return tuple(
-        tuple(seg for seg, dur in enumerate(durations) for _ in range(dur))
-        for durations in segment_durations
-    )
-
-
 @dataclass(frozen=True)
 class ClusteringResult:
     """Clustering assignments that can be saved/loaded and applied to new data.
@@ -1024,14 +1009,7 @@ class ClusteringResult:
         }
         if self.cluster_centers is not None:
             result["cluster_centers"] = list(self.cluster_centers)
-        # segment_assignments is written only when it is not the plain expansion
-        # of segment_durations (which is always the case for tsam's own
-        # results); from_dict rebuilds it from the durations otherwise.
-        if self.segment_assignments is not None and (
-            self.segment_durations is None
-            or self.segment_assignments
-            != _segment_assignments_from_durations(self.segment_durations)
-        ):
+        if self.segment_assignments is not None:
             result["segment_assignments"] = [list(s) for s in self.segment_assignments]
         if self.segment_durations is not None:
             result["segment_durations"] = [list(s) for s in self.segment_durations]
@@ -1084,10 +1062,6 @@ class ClusteringResult:
             kwargs["segment_durations"] = tuple(
                 tuple(s) for s in data["segment_durations"]
             )
-            if "segment_assignments" not in kwargs:
-                kwargs["segment_assignments"] = _segment_assignments_from_durations(
-                    kwargs["segment_durations"]
-                )
         if "segment_centers" in data:
             kwargs["segment_centers"] = tuple(tuple(s) for s in data["segment_centers"])
         if "rescale_exclude_columns" in data:
@@ -1156,6 +1130,8 @@ class ClusteringResult:
         Examples:
             >>> result.clustering.to_json("clustering.json")
         """
+        import json
+
         reason = self._inexact_transfer_reason()
         if reason is not None:
             warnings.warn(
@@ -1165,8 +1141,13 @@ class ClusteringResult:
                 stacklevel=2,
             )
 
+        # One line per field: `indent=2` would put every array element on its
+        # own line, `indent=None` the whole file on one.
+        fields = (
+            f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in self.to_dict().items()
+        )
         with open(path, "w") as f:
-            f.write(dumps_compact_json(self.to_dict()))
+            f.write("{\n" + ",\n".join(fields) + "\n}\n")
 
     @classmethod
     def from_json(cls, path: str) -> ClusteringResult:

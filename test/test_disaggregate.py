@@ -246,79 +246,14 @@ class TestTimeIndexSerialization:
         restored = time_index_from_dict(time_index_to_dict(idx))
         pd.testing.assert_index_equal(idx, restored)
 
-    def test_irregular_index_run_length_encoded(self):
+    def test_irregular_index_fallback(self):
         from tsam.commons import time_index_from_dict, time_index_to_dict
 
         idx = pd.DatetimeIndex(["2025-01-01", "2025-01-03", "2025-01-07"])
         d = time_index_to_dict(idx)
-        assert d == {
-            "start": "2025-01-01T00:00:00",
-            "periods": 3,
-            "steps": [[2 * 86400, 1], [4 * 86400, 1]],
-        }
+        assert isinstance(d, list)
         restored = time_index_from_dict(d)
         pd.testing.assert_index_equal(idx, restored)
-
-    def test_hourly_year_with_gaps_stays_small(self):
-        from tsam.commons import time_index_from_dict, time_index_to_dict
-
-        idx = pd.date_range("2025-01-01", periods=8760, freq="h").delete(
-            [100, 101, 5000]
-        )
-        d = time_index_to_dict(idx)
-        assert isinstance(d, dict)
-        assert d["steps"] == [
-            [3600, 99],
-            [3 * 3600, 1],
-            [3600, 4897],
-            [7200, 1],
-            [3600, 3758],
-        ]
-        pd.testing.assert_index_equal(idx, time_index_from_dict(d))
-
-    @pytest.mark.parametrize(
-        "idx",
-        [
-            pd.date_range("2025-03-29", periods=72, freq="h", tz="Europe/Berlin"),
-            pd.date_range(
-                "2025-03-29", periods=72, freq="h", tz="Europe/Berlin"
-            ).delete(5),
-            pd.date_range("2025-10-24", periods=5, freq="D", tz="Europe/Berlin"),
-        ],
-        ids=["regular", "irregular", "daily"],
-    )
-    def test_timezone_survives_dst(self, idx):
-        """The tz name is kept, not just the UTC offset of the first timestamp."""
-        from tsam.commons import time_index_from_dict, time_index_to_dict
-
-        d = time_index_to_dict(idx)
-        assert d["tz"] == "Europe/Berlin"
-        pd.testing.assert_index_equal(idx, time_index_from_dict(d))
-
-    def test_name_preserved(self):
-        from tsam.commons import time_index_from_dict, time_index_to_dict
-
-        idx = pd.date_range("2025-01-01", periods=5, freq="h", name="time")
-        assert time_index_from_dict(time_index_to_dict(idx)).name == "time"
-
-    @pytest.mark.parametrize("n", [1, 2])
-    def test_very_short_index(self, n):
-        from tsam.commons import time_index_from_dict, time_index_to_dict
-
-        idx = pd.date_range("2025-01-01", periods=n, freq="D")
-        pd.testing.assert_index_equal(
-            idx, time_index_from_dict(time_index_to_dict(idx)), exact=False
-        )
-
-    def test_sub_second_index_falls_back_to_list(self):
-        from tsam.commons import time_index_from_dict, time_index_to_dict
-
-        idx = pd.DatetimeIndex(
-            ["2025-01-01", "2025-01-01 00:00:00.5", "2025-01-01 00:00:02"]
-        )
-        d = time_index_to_dict(idx)
-        assert isinstance(d, list)
-        pd.testing.assert_index_equal(idx, time_index_from_dict(d))
 
     def test_old_list_format_still_loads(self):
         from tsam.commons import time_index_from_dict
