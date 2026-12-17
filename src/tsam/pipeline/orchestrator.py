@@ -102,17 +102,13 @@ def _drop_empty_clusters(
 ) -> tuple[list[np.ndarray], np.ndarray, list[int], list[int] | None]:
     """Remove clusters that ended up representing no periods, and close the gap.
 
-    An id can fall out of use at either end of this phase. Both
-    ``method="append"`` and ``method="new_cluster"`` move every extreme period
-    into a cluster of its own, so a small cluster whose members all turn out
-    extreme is left with nothing; ``new_cluster`` pulls neighbours away on top
-    of that. It takes a computed representation, though: an extreme whose
-    profile equals a center is skipped as redundant, so under ``medoid`` the
-    medoid member always stays behind. And on the transfer path a stored
-    assignment can arrive with an unused id already in it — that path skips
-    `assign_clusters`, so `densify_labels` never runs on it. A result this
-    pipeline produced cannot be holed, so that only happens for a hand-built or
-    hand-edited `ClusteringResult`.
+    Extreme periods are the only source. Both ``method="append"`` and
+    ``method="new_cluster"`` move every extreme period into a cluster of its
+    own, so a small cluster whose members all turn out extreme is left with
+    nothing; ``new_cluster`` pulls neighbours away on top of that. It takes a
+    computed representation, though: an extreme whose profile equals a center
+    is skipped as redundant, so under ``medoid`` the medoid member always stays
+    behind.
 
     Cluster ids are positions downstream, so an unused id has to go: an
     interior one puts every cluster above it out of step with its
@@ -122,7 +118,9 @@ def _drop_empty_clusters(
     asked for.
 
     Not sources: ``method="replace"`` edits centers without touching the
-    assignment, and clustering hands back a dense label space already.
+    assignment, clustering hands back a dense label space already, and a
+    stored assignment on the transfer path is rejected if it leaves a cluster
+    empty (`use_predefined_assignments`) rather than repaired here.
 
     Returns:
         The inputs with empty clusters removed and every id renumbered, or the
@@ -843,6 +841,21 @@ def refine_representatives(
         if assignment.regular_reps is not None:
             for cluster_id, period in enumerate(assignment.regular_reps):
                 cluster_order[period] = cluster_id
+
+        # Extremes are the only way to empty a cluster: clustering returns a
+        # dense label space, and the transfer path validates its stored one.
+        # Every id below indexes into cluster_periods_list.
+        (
+            cluster_periods_list,
+            cluster_order,
+            extreme_cluster_idx,
+            cluster_center_indices,
+        ) = _drop_empty_clusters(
+            cluster_periods_list,
+            cluster_order,
+            extreme_cluster_idx,
+            cluster_center_indices,
+        )
     else:
         if cfg.predef is not None and cfg.predef.extreme_cluster_idx is not None:
             extreme_cluster_idx = list(cfg.predef.extreme_cluster_idx)
@@ -855,20 +868,6 @@ def refine_representatives(
             # The stored ids name every cluster the original run injected into;
             # on this run only those that received an injection are extreme.
             extreme_cluster_idx = list(dict.fromkeys(injected_clusters))
-
-    # Unconditional: extremes are one way to empty a cluster, not the only one,
-    # and every id below indexes into cluster_periods_list.
-    (
-        cluster_periods_list,
-        cluster_order,
-        extreme_cluster_idx,
-        cluster_center_indices,
-    ) = _drop_empty_clusters(
-        cluster_periods_list,
-        cluster_order,
-        extreme_cluster_idx,
-        cluster_center_indices,
-    )
 
     # Unweight all representatives (regular + extreme) — remove weights
     # before downstream steps (rescale, denorm) which expect unweighted data.

@@ -223,6 +223,58 @@ def cluster_sorted_periods(
     return cluster_centers, cluster_center_indices, cluster_order
 
 
+def _validate_predefined_assignments(predef: PredefParams) -> None:
+    """Reject a stored assignment that leaves a cluster without periods.
+
+    The clusters a stored clustering declares are the ids used in
+    ``cluster_order`` and, when center indices were saved, one per center.
+    Every declared cluster must hold at least one period. A clustering tsam
+    produced always does; a gap means a hand-built or hand-edited
+    `ClusteringResult`, and repairing it in silence would make the replay
+    return fewer clusters than the stored clustering declares.
+
+    Messages name the `ClusteringResult` fields (``cluster_assignments``,
+    ``cluster_centers``), since that is what the user has to fix.
+
+    Raises:
+        ValueError: If a cluster id is negative, if a declared cluster holds
+            no period, or if fewer center indices are stored than clusters
+            are assigned.
+    """
+    used = {int(label) for label in np.asarray(predef.cluster_order).ravel()}
+    if not used:
+        return
+
+    negative = sorted(label for label in used if label < 0)
+    if negative:
+        raise ValueError(
+            f"cluster_assignments contain negative cluster ids {negative}; "
+            f"cluster ids must count up from 0."
+        )
+
+    centers = predef.cluster_center_indices
+    n_centers = len(centers) if centers is not None else 0
+    n_declared = max(max(used) + 1, n_centers)
+
+    empty = sorted(set(range(n_declared)) - used)
+    if empty:
+        fix = f"renumber the remaining clusters to 0..{len(used) - 1}"
+        if n_centers:
+            fix += " and remove the empty clusters' entries from cluster_centers"
+        raise ValueError(
+            f"The stored clustering declares {n_declared} clusters, but "
+            f"cluster_assignments assign no period to cluster(s) {empty}. "
+            f"A replayed clustering cannot contain empty clusters: {fix}."
+        )
+
+    if centers is not None and n_centers != n_declared:
+        raise ValueError(
+            f"cluster_centers holds {n_centers} indices, but "
+            f"cluster_assignments use {n_declared} clusters; store one center "
+            f"index per cluster."
+        )
+
+
 def use_predefined_assignments(
     candidates: np.ndarray,
     predef: PredefParams,
@@ -258,23 +310,17 @@ def use_predefined_assignments(
     Returns:
         ``(cluster_centers, cluster_center_indices, cluster_order)``.
 
+    Raises:
+        ValueError: If the stored assignment leaves a cluster empty or does not
+            match the stored center indices (see
+            `_validate_predefined_assignments`).
+
     Note:
         `cluster_periods` is the from-scratch clustering this path replaces.
     """
-    labels = np.unique(np.asarray(predef.cluster_order))
-    if labels.size and not np.array_equal(labels, np.arange(labels.size)):
-        raise ValueError(
-            "cluster_assignments must use every label from 0 to "
-            f"{int(labels.max())}; predefined assignments cannot contain "
-            "empty clusters."
-        )
+    _validate_predefined_assignments(predef)
 
     if predef.cluster_center_indices is not None:
-        if len(predef.cluster_center_indices) != labels.size:
-            raise ValueError(
-                "cluster_centers must contain one index for every cluster in "
-                "cluster_assignments."
-            )
         return (
             candidates[predef.cluster_center_indices],
             list(predef.cluster_center_indices),

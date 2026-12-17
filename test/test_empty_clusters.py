@@ -6,6 +6,8 @@ The cluster it empties used to survive with a representative standing for no
 periods, which put a hole in the label space (issues #478 and #480).
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -142,3 +144,94 @@ def test_assign_clusters_leaves_a_dense_label_space_alone():
     order = assign_clusters(candidates, n_clusters=3, cluster_method="hierarchical")
 
     np.testing.assert_array_equal(np.unique(order), np.arange(3))
+
+
+# --- transfer path: a stored assignment is validated, not repaired ----------
+#
+# A clustering tsam produced always has a dense label space, so a gap means a
+# hand-built or hand-edited ClusteringResult. apply() must reject it instead of
+# silently returning fewer clusters than the stored clustering declares
+# (issue #493).
+
+
+def _merge_cluster(clustering, source, target):
+    """Hand-edit a clustering: move every period of ``source`` into ``target``."""
+    assignments = tuple(
+        target if cluster == source else cluster
+        for cluster in clustering.cluster_assignments
+    )
+    return replace(clustering, cluster_assignments=assignments)
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "position"),
+    [(0, 1, "start"), (3, 0, "middle"), (7, 0, "end")],
+)
+def test_apply_rejects_an_empty_cluster_with_stored_centers(
+    raw, source, target, position
+):
+    clustering = aggregate(raw, n_clusters=8, period_duration=24).clustering
+    assert clustering.cluster_centers is not None  # medoid stores its centers
+
+    edited = _merge_cluster(clustering, source, target)
+
+    # The trailing case is only visible through the stored centers; the error
+    # must still name the empty cluster rather than blame cluster_centers.
+    with pytest.raises(
+        ValueError,
+        match=rf"declares 8 clusters.*no period to cluster\(s\) \[{source}\]",
+    ):
+        edited.apply(raw)
+
+
+@pytest.mark.parametrize(("source", "target"), [(0, 1), (3, 0)])
+def test_apply_rejects_an_empty_cluster_without_stored_centers(raw, source, target):
+    clustering = aggregate(
+        raw,
+        n_clusters=8,
+        period_duration=24,
+        cluster=ClusterConfig(method="hierarchical", representation="mean"),
+    ).clustering
+    assert clustering.cluster_centers is None  # recomputed on apply
+
+    edited = _merge_cluster(clustering, source, target)
+
+    with pytest.raises(ValueError, match=rf"no period to cluster\(s\) \[{source}\]"):
+        edited.apply(raw)
+
+
+def test_apply_rejects_too_few_stored_centers(raw):
+    clustering = aggregate(raw, n_clusters=8, period_duration=24).clustering
+    edited = replace(clustering, cluster_centers=clustering.cluster_centers[:-1])
+
+    with pytest.raises(ValueError, match="cluster_centers holds 7 indices"):
+        edited.apply(raw)
+
+
+def test_apply_rejects_negative_cluster_ids(raw):
+    clustering = aggregate(raw, n_clusters=8, period_duration=24).clustering
+    edited = _merge_cluster(clustering, 0, -1)
+
+    with pytest.raises(ValueError, match=r"negative cluster ids \[-1\]"):
+        edited.apply(raw)
+
+
+@pytest.mark.parametrize("method", ["append", "new_cluster"])
+@pytest.mark.parametrize("representation", ["medoid", "mean"])
+def test_clustering_with_extreme_clusters_still_transfers(raw, method, representation):
+    # Extreme clusters add ids and, for a stored-center representation,
+    # center indices; the validation must count both the same way.
+    result = aggregate(
+        raw,
+        n_clusters=8,
+        period_duration=24,
+        cluster=ClusterConfig(method="hierarchical", representation=representation),
+        extremes=ExtremeConfig(method=method, max_value=["Load"], min_value=["T"]),
+    )
+
+    transferred = result.clustering.apply(raw)
+
+    assert transferred.n_clusters == result.n_clusters
+    np.testing.assert_array_equal(
+        transferred.cluster_assignments, result.cluster_assignments
+    )
