@@ -122,6 +122,69 @@ def _duration_weighted_quantiles(
     return adjusted
 
 
+def _build_seg_swap_candidates(
+    ro: np.ndarray,
+    cur_seg_a: np.ndarray,
+    sorted_flat: np.ndarray,
+    durs: np.ndarray,
+    durs_f: np.ndarray,
+    tri_si: np.ndarray,
+    tri_sj: np.ndarray,
+    pair_row_idx: np.ndarray,
+    n_cands: int,
+    target_sum: float,
+    lo_bound: float,
+    hi_bound: float,
+    centre_a: float,
+    scale_a: float,
+    z_mean_seg_sum_a: np.ndarray,
+    z_mean_sq_mean_a: float,
+    inv_nt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build candidate rank orders, segment values, standardized z, and time penalties for all segment swaps."""
+    n_pairs = len(tri_si)
+    n_segments = len(durs)
+    ro_cands = np.broadcast_to(ro, (n_pairs, n_segments)).copy()
+    s_i = ro[tri_si]
+    s_j = ro[tri_sj]
+    ro_cands[pair_row_idx, tri_si] = s_j
+    ro_cands[pair_row_idx, tri_sj] = s_i
+
+    sv_cands = np.empty((n_pairs, n_segments), dtype=float)
+    eq_dur = durs[s_i] == durs[s_j]
+    if np.any(eq_dur):
+        eq_idx = np.flatnonzero(eq_dur)
+        sv_eq = np.broadcast_to(cur_seg_a, (len(eq_idx), n_segments)).copy()
+        si_eq = s_i[eq_idx]
+        sj_eq = s_j[eq_idx]
+        r_eq = np.arange(len(eq_idx))
+        sv_eq[r_eq, si_eq], sv_eq[r_eq, sj_eq] = (
+            sv_eq[r_eq, sj_eq].copy(),
+            sv_eq[r_eq, si_eq].copy(),
+        )
+        sv_cands[eq_idx] = sv_eq
+
+    neq_idx = np.flatnonzero(~eq_dur)
+    if len(neq_idx):
+        for p_idx in neq_idx:
+            sv_cands[p_idx] = _duration_weighted_quantiles(
+                sorted_flat,
+                durs,
+                ro_cands[p_idx],
+                n_cands,
+                target_sum,
+                lo_bound,
+                hi_bound,
+            )
+
+    z_seg = (sv_cands - centre_a) / scale_a
+    t_pen = _SEG_BALANCED_TIME_WEIGHT * (
+        ((z_seg**2) @ durs_f - 2.0 * (z_seg @ z_mean_seg_sum_a)) * inv_nt
+        + z_mean_sq_mean_a
+    )
+    return ro_cands, sv_cands, z_seg, t_pen
+
+
 def refine_segmented_distribution(
     segmented_df: pd.DataFrame,
     normalized_typical_periods: pd.DataFrame,
@@ -316,9 +379,20 @@ def refine_segmented_distribution(
         # Fitting strategies ("best_member", "correlation", "balanced")
         pooled = cdata.reshape(n_attrs, -1)
         varying = np.ptp(pooled, axis=1) > 0
+        centre = pooled.mean(axis=1)
+        scale = pooled.std(axis=1)
         for a, col in enumerate(columns):
-            if col in course_cols and np.ptp(seg_vals_all[k, :, a]) > 0:
-                varying[a] = True
+            if (
+                col in course_cols
+                and not varying[a]
+                and np.ptp(seg_vals_all[k, :, a]) > 0
+            ):
+                c_exp = seg_vals_all[k, :, a][seg_labels]
+                c_std = float(c_exp.std())
+                if c_std > 0:
+                    varying[a] = True
+                    centre[a] = float(c_exp.mean())
+                    scale[a] = c_std
 
         pair_w = pair_w_base.copy()
         pair_w[~varying, :] = 0.0
@@ -342,9 +416,7 @@ def refine_segmented_distribution(
         mean_deg = float(pair_w.sum()) / n_active
         w_norm = pair_w / mean_deg if mean_deg > 0 else pair_w
 
-        centre = pooled.mean(axis=1)
-        scale = pooled.std(axis=1)
-        scale[~varying] = 1.0
+        scale[~varying | (scale == 0)] = 1.0
         standardised = (pooled - centre[:, None]) / scale[:, None]
         target_corr = standardised @ standardised.T / pooled.shape[1]
         raw_mean_seg = np.array(
@@ -452,49 +524,116 @@ def refine_segmented_distribution(
                 for a, col in enumerate(columns)
                 if col not in course_cols and active[a] and np.ptp(sorted_flats[a]) > 0
             ]
-            for _ in range(10 * max(len(movable), 1) * n_segments):
-                best_g = _SEG_MIN_IMPROVEMENT
-                best_swap: tuple[int, np.ndarray, np.ndarray, np.ndarray] | None = None
-                cur_corr = cur_z @ cur_z.T / n_timesteps_per_period
+            if movable:
+                seg_starts = np.zeros(n_segments, dtype=int)
+                if n_segments > 1:
+                    np.cumsum(durs[:-1], out=seg_starts[1:])
+                durs_f = durs.astype(float)
+                inv_nt = 1.0 / n_timesteps_per_period
+                tri_si, tri_sj = np.triu_indices(n_segments, k=1)
+                n_pairs = len(tri_si)
+                pair_row_idx = np.arange(n_pairs)
+
+                z_mean_seg_sum = np.add.reduceat(z_mean_exp, seg_starts, axis=1)
+                z_mean_sq_mean = (z_mean_exp**2).mean(axis=1)
+
+                w_rows_seg: dict[int, np.ndarray] = {}
                 for a in movable:
-                    w_row = 2.0 * w_norm[a].copy()
-                    w_row[a] = 0.0
-                    row_old = float(
-                        (w_row * (cur_corr[a] - target_corr[a]) ** 2).sum()
-                    ) + _SEG_BALANCED_TIME_WEIGHT * float(
-                        ((cur_z[a] - z_mean_exp[a]) ** 2).mean()
+                    wr = 2.0 * w_norm[a].copy()
+                    wr[a] = 0.0
+                    w_rows_seg[a] = wr
+
+                ro_cands_by_a: dict[int, np.ndarray] = {}
+                sv_cands_by_a: dict[int, np.ndarray] = {}
+                z_seg_cands_by_a: dict[int, np.ndarray] = {}
+                time_pen_by_a: dict[int, np.ndarray] = {}
+
+                for a in movable:
+                    (
+                        ro_cands_by_a[a],
+                        sv_cands_by_a[a],
+                        z_seg_cands_by_a[a],
+                        time_pen_by_a[a],
+                    ) = _build_seg_swap_candidates(
+                        cur_rank[a],
+                        cur_seg[a],
+                        sorted_flats[a],
+                        durs,
+                        durs_f,
+                        tri_si,
+                        tri_sj,
+                        pair_row_idx,
+                        n_cands,
+                        float(target_sums[a]),
+                        float(lo_bounds[a]),
+                        float(hi_bounds[a]),
+                        float(centre[a]),
+                        float(scale[a]),
+                        z_mean_seg_sum[a],
+                        float(z_mean_sq_mean[a]),
+                        inv_nt,
                     )
-                    ro = cur_rank[a]
-                    for i in range(n_segments):
-                        for j in range(i + 1, n_segments):
-                            ro_try = ro.copy()
-                            ro_try[i], ro_try[j] = ro_try[j], ro_try[i]
-                            sv_try = _duration_weighted_quantiles(
-                                sorted_flats[a],
-                                durs,
-                                ro_try,
-                                n_cands,
-                                float(target_sums[a]),
-                                float(lo_bounds[a]),
-                                float(hi_bounds[a]),
-                            )
-                            z_try = (sv_try[seg_labels] - centre[a]) / scale[a]
-                            r_new = z_try @ cur_z.T / n_timesteps_per_period
-                            row_new = float(
-                                (w_row * (r_new - target_corr[a]) ** 2).sum()
-                            ) + _SEG_BALANCED_TIME_WEIGHT * float(
-                                ((z_try - z_mean_exp[a]) ** 2).mean()
-                            )
-                            g_val = float(np.round(row_old - row_new, 10))
-                            if g_val > best_g:
-                                best_g = g_val
-                                best_swap = (a, ro_try, sv_try, z_try)
-                if best_swap is None:
-                    break
-                a_sw, ro_new, sv_new, z_new = best_swap
-                cur_rank[a_sw] = ro_new
-                cur_seg[a_sw] = sv_new
-                cur_z[a_sw] = z_new
+
+                cur_z_seg_sum = np.add.reduceat(cur_z, seg_starts, axis=1)
+                cur_corr = (cur_z @ cur_z.T) * inv_nt
+
+                for _ in range(10 * len(movable) * n_segments):
+                    best_g = _SEG_MIN_IMPROVEMENT
+                    best_choice: tuple[int, int] | None = None
+                    for a in movable:
+                        w_row = w_rows_seg[a]
+                        row_old = float(
+                            (w_row * (cur_corr[a] - target_corr[a]) ** 2).sum()
+                        ) + _SEG_BALANCED_TIME_WEIGHT * float(
+                            ((cur_z[a] - z_mean_exp[a]) ** 2).mean()
+                        )
+                        r_new_mat = (z_seg_cands_by_a[a] @ cur_z_seg_sum.T) * inv_nt
+                        corr_err = ((r_new_mat - target_corr[a][None, :]) ** 2) @ w_row
+                        rows_new = corr_err + time_pen_by_a[a]
+                        gains = np.round(row_old - rows_new, 10)
+                        p_best = int(np.argmax(gains))
+                        g_val = float(gains[p_best])
+                        if g_val > best_g:
+                            best_g = g_val
+                            best_choice = (a, p_best)
+                    if best_choice is None:
+                        break
+                    a_sw, p_sw = best_choice
+                    cur_rank[a_sw] = ro_cands_by_a[a_sw][p_sw]
+                    cur_seg[a_sw] = sv_cands_by_a[a_sw][p_sw]
+                    z_seg_new = z_seg_cands_by_a[a_sw][p_sw]
+                    cur_z[a_sw] = z_seg_new[seg_labels]
+                    cur_z_seg_sum[a_sw] = z_seg_new * durs_f
+                    new_corr_row = (cur_z_seg_sum @ z_seg_new) * inv_nt
+                    # For course_cols cur_z may vary inside segments, use exact cur_z @ cur_z[a_sw]
+                    if course_cols:
+                        new_corr_row = (cur_z @ cur_z[a_sw]) * inv_nt
+                    cur_corr[a_sw, :] = new_corr_row
+                    cur_corr[:, a_sw] = new_corr_row
+                    (
+                        ro_cands_by_a[a_sw],
+                        sv_cands_by_a[a_sw],
+                        z_seg_cands_by_a[a_sw],
+                        time_pen_by_a[a_sw],
+                    ) = _build_seg_swap_candidates(
+                        cur_rank[a_sw],
+                        cur_seg[a_sw],
+                        sorted_flats[a_sw],
+                        durs,
+                        durs_f,
+                        tri_si,
+                        tri_sj,
+                        pair_row_idx,
+                        n_cands,
+                        float(target_sums[a_sw]),
+                        float(lo_bounds[a_sw]),
+                        float(hi_bounds[a_sw]),
+                        float(centre[a_sw]),
+                        float(scale[a_sw]),
+                        z_mean_seg_sum[a_sw],
+                        float(z_mean_sq_mean[a_sw]),
+                        inv_nt,
+                    )
 
         seg_vals_all[k] = cur_seg.T
 

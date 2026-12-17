@@ -194,3 +194,38 @@ def test_segment_aware_validation() -> None:
     d = Distribution(concurrency="balanced", segment_aware=True)
     assert d.to_dict()["segment_aware"] is True
     assert Distribution.from_dict(d.to_dict()) == d
+
+
+@pytest.mark.parametrize("segment_aware", [False, True])
+def test_balanced_zero_variance_fitted_column_no_runtime_warning(
+    testdata: pd.DataFrame,
+    segment_aware: bool,
+) -> None:
+    """Flat fitted/course columns inside a cluster must not divide by zero or poison 2-opt swaps."""
+    import warnings
+
+    df = testdata.iloc[: 24 * 14].copy()
+    df["FlatTariff"] = 120.0
+    # Give one day a tiny offset if clustering isolates flat clusters, plus an exact constant column.
+    df["SemiFlat"] = 50.0
+    df.iloc[:24, df.columns.get_loc("SemiFlat")] = 55.0
+
+    rep = Distribution(
+        concurrency="balanced",
+        segment_aware=segment_aware,
+        fitted_columns=["FlatTariff", "SemiFlat"],
+        concurrency_weights={"T": 0.0},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        res = aggregate(
+            df,
+            n_clusters=4,
+            period_duration=24,
+            cluster=ClusterConfig(method="hierarchical", representation=rep),
+            segments=SegmentConfig(n_segments=6),
+            preserve_column_minmax=["Load"],
+        )
+
+    assert not res.cluster_representatives.isna().any().any()
+    assert not res.reconstructed.isna().any().any()

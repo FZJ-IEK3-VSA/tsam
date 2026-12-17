@@ -220,7 +220,14 @@ def _member_candidates(
     scale = pooled.std(axis=1)
     # A constant attribute has no co-variation to reproduce; leaving it
     # unscaled makes it contribute nothing instead of dividing by zero.
-    scale[np.ptp(pooled, axis=1) == 0] = 1.0
+    for a, profile in (fixed_profiles or {}).items():
+        if np.ptp(pooled[a]) == 0 and np.ptp(profile) > 0:
+            p_std = float(np.std(profile))
+            if p_std > 0:
+                centre[a] = float(np.mean(profile))
+                scale[a] = p_std
+    scale[(np.ptp(pooled, axis=1) == 0) & (scale == 0)] = 1.0
+    scale[scale == 0] = 1.0
 
     standardised = (pooled - centre[:, None]) / scale[:, None]
     target = standardised @ standardised.T / pooled.shape[1]
@@ -572,15 +579,19 @@ def _balanced(
 
     pooled = cluster_data.reshape(n_attrs, -1)
     varying = np.ptp(pooled, axis=1) > 0
+    centre = pooled.mean(axis=1)
+    scale = pooled.std(axis=1)
     for a in fixed:
-        if np.ptp(fixed[a]) > 0:
-            varying[a] = True
+        if not varying[a] and np.ptp(fixed[a]) > 0:
+            f_std = float(np.std(fixed[a]))
+            if f_std > 0:
+                varying[a] = True
+                centre[a] = float(np.mean(fixed[a]))
+                scale[a] = f_std
     if int(varying.sum()) < 2:
         return order
 
-    centre = pooled.mean(axis=1)
-    scale = pooled.std(axis=1)
-    scale[~varying] = 1.0
+    scale[~varying | (scale == 0)] = 1.0
     standardised = (pooled - centre[:, None]) / scale[:, None]
     target = standardised @ standardised.T / pooled.shape[1]
 
@@ -636,73 +647,94 @@ def _balanced(
         return order
 
     tri_i, tri_j = np.triu_indices(n_timesteps, k=1)
-    adj_mask = tri_j == (tri_i + 1)
+    m_li = tri_i > 0
+    li, lj = tri_i[m_li], tri_j[m_li]
+    m_rj = tri_j < (n_timesteps - 1)
+    ri, rj = tri_i[m_rj], tri_j[m_rj]
+    m_na = tri_j != (tri_i + 1)
+    ni, nj = tri_i[m_na], tri_j[m_na]
+
     allowed_pairs = {
         a: (~pinned_steps[a, tri_i]) & (~pinned_steps[a, tri_j]) for a in movable
     }
+    active_movable = [a for a in movable if allowed_pairs[a].any()]
+    if not active_movable:
+        return order
+
+    w_rows: dict[int, np.ndarray] = {}
+    for a in active_movable:
+        wr = 2.0 * w_norm[a].copy()
+        wr[a] = 0.0
+        w_rows[a] = wr
+
+    inv_t = 1.0 / n_timesteps
+    inv_t2 = 1.0 / (n_timesteps**2)
+    two_inv_t = 2.0 * inv_t
+
+    two_delta_inv_t: dict[int, np.ndarray] = {}
+    delta_sq_inv_t2: dict[int, np.ndarray] = {}
+    static_d: dict[int, np.ndarray] = {}
+
+    def _refresh_attr_cache(a: int) -> None:
+        za = current[a]
+        delta_a = za[tri_j] - za[tri_i]
+        two_delta_inv_t[a] = two_inv_t * delta_a
+        delta_sq_inv_t2[a] = (delta_a * delta_a) * inv_t2
+        d_time = (
+            _BALANCED_TIME_WEIGHT
+            * two_inv_t
+            * delta_a
+            * (z_means[a, tri_j] - z_means[a, tri_i])
+        )
+        r_star = float(target_ramp[a])
+        if r_star > 1e-12:
+            cur_edges = np.abs(np.diff(za))
+            cur_ramp = float(cur_edges.sum()) / (n_timesteps - 1)
+            d_edge_sum = np.zeros_like(delta_a)
+            d_edge_sum[m_li] += np.abs(za[lj] - za[li - 1]) - cur_edges[li - 1]
+            d_edge_sum[m_rj] += np.abs(za[rj + 1] - za[ri]) - cur_edges[rj]
+            d_edge_sum[m_na] += (
+                np.abs(za[ni + 1] - za[nj])
+                - cur_edges[ni]
+                + np.abs(za[ni] - za[nj - 1])
+                - cur_edges[nj - 1]
+            )
+            new_ramp = cur_ramp + d_edge_sum / (n_timesteps - 1)
+            d_ramp = _BALANCED_RAMP_WEIGHT * (
+                ((new_ramp - r_star) / r_star) ** 2
+                - ((cur_ramp - r_star) / r_star) ** 2
+            )
+            static_d[a] = d_time + d_ramp
+        else:
+            static_d[a] = d_time
+
+    gram_by_a: dict[int, np.ndarray] = {}
+    gram_pair_by_a: dict[int, np.ndarray] = {}
+    touched_mask_cache: dict[tuple[int, int], np.ndarray] = {}
+
+    for a in active_movable:
+        _refresh_attr_cache(a)
+        g_mat = (current.T * w_rows[a]) @ current
+        gram_by_a[a] = g_mat
+        s_diag = np.diag(g_mat)
+        gram_pair_by_a[a] = s_diag[tri_i] + s_diag[tri_j] - 2.0 * g_mat[tri_i, tri_j]
+
+    corr_cur = (current @ current.T) * inv_t
 
     for _ in range(25 * len(movable) * n_timesteps):
         best_gain = _MIN_IMPROVEMENT
         best_tie: tuple[int, int, float, float] | None = None
         best_move: tuple[int, int, int] | None = None
-        corr_cur = current @ current.T / n_timesteps
 
-        for a in movable:
+        for a in active_movable:
             valid = allowed_pairs[a]
-            if not valid.any():
-                continue
             za = current[a]
-            w_row = 2.0 * w_norm[a]
-            w_row[a] = 0.0
-            delta_a = za[tri_j] - za[tri_i]
-            u = (w_row * (corr_cur[a] - target[a])) @ current
-            gram = (current.T * w_row) @ current
-            s_diag = np.diag(gram)
-            d_corr = 2.0 * delta_a * (u[tri_i] - u[tri_j]) / n_timesteps + (
-                delta_a**2
-            ) * (s_diag[tri_i] + s_diag[tri_j] - 2.0 * gram[tri_i, tri_j]) / (
-                n_timesteps**2
+            u = (w_rows[a] * (corr_cur[a] - target[a])) @ current
+            d_corr = (
+                two_delta_inv_t[a] * (u[tri_i] - u[tri_j])
+                + delta_sq_inv_t2[a] * gram_pair_by_a[a]
             )
-            d_time = (
-                _BALANCED_TIME_WEIGHT
-                * 2.0
-                * delta_a
-                * (z_means[a, tri_j] - z_means[a, tri_i])
-                / n_timesteps
-            )
-
-            r_star = float(target_ramp[a])
-            if r_star > 1e-12:
-                cur_edges = np.abs(np.diff(za))
-                cur_ramp = float(cur_edges.sum()) / (n_timesteps - 1)
-                d_edge_sum = np.zeros_like(delta_a)
-
-                m_li = tri_i > 0
-                li, lj = tri_i[m_li], tri_j[m_li]
-                d_edge_sum[m_li] += np.abs(za[lj] - za[li - 1]) - cur_edges[li - 1]
-
-                m_rj = tri_j < (n_timesteps - 1)
-                ri, rj = tri_i[m_rj], tri_j[m_rj]
-                d_edge_sum[m_rj] += np.abs(za[rj + 1] - za[ri]) - cur_edges[rj]
-
-                m_na = ~adj_mask
-                ni, nj = tri_i[m_na], tri_j[m_na]
-                d_edge_sum[m_na] += (
-                    np.abs(za[ni + 1] - za[nj])
-                    - cur_edges[ni]
-                    + np.abs(za[ni] - za[nj - 1])
-                    - cur_edges[nj - 1]
-                )
-
-                new_ramp = cur_ramp + d_edge_sum / (n_timesteps - 1)
-                d_ramp = _BALANCED_RAMP_WEIGHT * (
-                    ((new_ramp - r_star) / r_star) ** 2
-                    - ((cur_ramp - r_star) / r_star) ** 2
-                )
-            else:
-                d_ramp = np.zeros_like(delta_a)
-
-            gain_vec = -(d_corr + d_time + d_ramp)
+            gain_vec = -(d_corr + static_d[a])
             gain_vec[~valid] = -np.inf
             idx = deterministic_argmax(gain_vec)
             g_val = float(np.round(gain_vec[idx], 10))
@@ -724,11 +756,61 @@ def _balanced(
 
         if best_move is None:
             break
-        a, t1, t2 = best_move
-        current[a, t1], current[a, t2] = current[a, t2], current[a, t1]
-        r1, r2 = inv_order[a, t1], inv_order[a, t2]
-        order[a, r1], order[a, r2] = t2, t1
-        inv_order[a, t1], inv_order[a, t2] = r2, r1
+        a_mv, t1, t2 = best_move
+        z_old_mv = current[a_mv].copy()
+        current[a_mv, t1], current[a_mv, t2] = current[a_mv, t2], current[a_mv, t1]
+        z_new_mv = current[a_mv]
+        r1, r2 = inv_order[a_mv, t1], inv_order[a_mv, t2]
+        order[a_mv, r1], order[a_mv, r2] = t2, t1
+        inv_order[a_mv, t1], inv_order[a_mv, t2] = r2, r1
+
+        # Refresh single moved attribute's self-terms and correlation row/col
+        _refresh_attr_cache(a_mv)
+        new_corr_row = (current @ z_new_mv) * inv_t
+        corr_cur[a_mv, :] = new_corr_row
+        corr_cur[:, a_mv] = new_corr_row
+
+        # Incrementally update gram_by_a & gram_pair_by_a for attributes weighted with a_mv
+        pair_key = (t1, t2) if t1 < t2 else (t2, t1)
+        touched = touched_mask_cache.get(pair_key)
+        if touched is None:
+            touched = (tri_i == t1) | (tri_i == t2) | (tri_j == t1) | (tri_j == t2)
+            touched_mask_cache[pair_key] = touched
+        ti_sub = tri_i[touched]
+        tj_sub = tri_j[touched]
+
+        dv1 = z_new_mv[t1] - z_old_mv[t1]  # == z_old_mv[t2] - z_old_mv[t1]
+        for a in active_movable:
+            if a == a_mv:
+                continue
+            w = float(w_rows[a][a_mv])
+            if w == 0.0:
+                continue
+            g_mat = gram_by_a[a]
+            # Rank-2 update restricted to rows/cols (t1, t2)
+            delta_r1 = w * dv1 * z_new_mv
+            delta_r2 = -w * dv1 * z_new_mv
+            g_mat[t1, :] += delta_r1
+            g_mat[t2, :] += delta_r2
+            g_mat[:, t1] += delta_r1
+            g_mat[:, t2] += delta_r2
+            # Fix the 2x2 intersection (t1, t2) exact values:
+            g_mat[t1, t1] += (
+                w * (z_new_mv[t1] ** 2 - z_old_mv[t1] ** 2) - 2.0 * delta_r1[t1]
+            )
+            g_mat[t2, t2] += (
+                w * (z_new_mv[t2] ** 2 - z_old_mv[t2] ** 2) - 2.0 * delta_r2[t2]
+            )
+            cross_change = w * (
+                z_new_mv[t1] * z_new_mv[t2] - z_old_mv[t1] * z_old_mv[t2]
+            )
+            g_mat[t1, t2] += cross_change - delta_r1[t2] - delta_r2[t1]
+            g_mat[t2, t1] = g_mat[t1, t2]
+            gram_pair_by_a[a][touched] = (
+                g_mat[ti_sub, ti_sub]
+                + g_mat[tj_sub, tj_sub]
+                - 2.0 * g_mat[ti_sub, tj_sub]
+            )
 
     return order
 
