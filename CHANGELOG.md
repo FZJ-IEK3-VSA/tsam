@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 New entries are automatically added by [release-please](https://github.com/googleapis/release-please) from conventional commit messages.
 
+## [4.2.0](https://github.com/FZJ-IEK3-VSA/tsam/compare/v4.1.1...v4.2.0) (2026-12-18)
+
+
+### Features
+
+* write clustering JSON one line per field, as UTF-8 ([#579](https://github.com/FZJ-IEK3-VSA/tsam/issues/579)) ([21a5180](https://github.com/FZJ-IEK3-VSA/tsam/commit/21a5180e1c7e875dfcf6e1a7fe63709f187e3f4a))
+
+
+### Bug Fixes
+
+* ignore weights for absent columns when applying a clustering ([#576](https://github.com/FZJ-IEK3-VSA/tsam/issues/576)) ([aa66a33](https://github.com/FZJ-IEK3-VSA/tsam/commit/aa66a33ea15389209076c29a0b35e260f0a320ca))
+* reject the bare "minmax_mean" representation string ([#490](https://github.com/FZJ-IEK3-VSA/tsam/issues/490)) ([#528](https://github.com/FZJ-IEK3-VSA/tsam/issues/528)) ([b680b50](https://github.com/FZJ-IEK3-VSA/tsam/commit/b680b50e03a3cd378259a3f12e4afffc0ab6d9f1))
+* represent a cluster by its remaining members after extreme periods leave it ([97aa2dd](https://github.com/FZJ-IEK3-VSA/tsam/commit/97aa2ddd2af601986ca22b04b1e2395df94cbaec))
+* represent a one-member cluster by its member under Distribution(scope="local") ([#562](https://github.com/FZJ-IEK3-VSA/tsam/issues/562)) ([c053654](https://github.com/FZJ-IEK3-VSA/tsam/commit/c053654476ea72f4ee43005e5d2af1ff671056a7))
+
 ## [4.1.1](https://github.com/FZJ-IEK3-VSA/tsam/compare/v4.1.0...v4.1.1) (2026-09-17)
 
 
