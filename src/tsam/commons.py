@@ -40,7 +40,7 @@ def parse_duration_hours(value: int | float | str, param_name: str) -> float:
     """Parse a duration value to hours.
 
     Accepts an int/float, interpreted as hours (e.g. 24 -> 24.0 hours), or a
-    string in pandas Timedelta format (e.g. '24h', '1d', '15min').
+    string in pandas Timedelta format (e.g. '24h', '1D', '15min').
 
     Args:
         value: Duration as a number of hours or a pandas Timedelta string.
