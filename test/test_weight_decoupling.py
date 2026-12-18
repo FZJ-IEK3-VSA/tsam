@@ -166,6 +166,40 @@ class TestWeightRoundTrip:
             result1.cluster_assignments, result2.cluster_assignments
         )
 
+    @pytest.mark.parametrize(
+        ("columns", "expected_weights"),
+        [
+            (["T", "Load"], {"Load": 4.0}),
+            (["T", "Wind"], None),
+        ],
+    )
+    def test_apply_ignores_weights_for_missing_columns(
+        self, sample_data, columns, expected_weights
+    ):
+        weights = {"Load": 4.0, "GHI": 0.5}
+        clustering = aggregate(
+            sample_data[["Load", "GHI"]],
+            n_clusters=4,
+            period_duration=24,
+            weights=weights,
+        ).clustering
+
+        transferred = clustering.apply(sample_data[columns])
+
+        assert (
+            transferred.clustering.cluster_assignments == clustering.cluster_assignments
+        )
+        assert transferred.clustering.weights == expected_weights
+        assert clustering.weights == weights
+        rmse = transferred.accuracy.rmse
+        column_weights = [
+            (expected_weights or {}).get(column, 1.0) for column in columns
+        ]
+        np.testing.assert_array_equal(rmse.index, columns)
+        assert transferred.accuracy.weighted_rmse == pytest.approx(
+            np.sqrt(np.average(rmse**2, weights=column_weights))
+        )
+
     def test_json_roundtrip_preserves_weights(self, sample_data, tmp_path):
         weights = {"Load": 2.0, "GHI": 1.0, "T": 1.0, "Wind": 1.0}
         result1 = aggregate(
