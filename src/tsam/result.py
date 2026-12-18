@@ -1141,8 +1141,15 @@ class ClusteringResult:
                 stacklevel=2,
             )
 
-        with open(path, "w") as f:
-            json.dump(self.to_dict(), f, indent=2)
+        # One line per field: `indent=2` would put every array element on its
+        # own line, `indent=None` the whole file on one. Written as UTF-8 (as
+        # RFC 8259 requires) so non-ASCII column names stay readable.
+        fields = (
+            f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}"
+            for k, v in self.to_dict().items()
+        )
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{\n" + ",\n".join(fields) + "\n}\n")
 
     @classmethod
     def from_json(cls, path: str) -> ClusteringResult:
@@ -1160,7 +1167,7 @@ class ClusteringResult:
         """
         import json
 
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return cls.from_dict(json.load(f))
 
     def disaggregate(self, data: pd.DataFrame) -> pd.DataFrame:
@@ -1234,6 +1241,8 @@ class ClusteringResult:
 
         Uses the stored cluster assignments and transfer fields to aggregate
         a different dataset with the same clustering structure deterministically.
+        Stored weights for absent columns are ignored. Columns without a stored
+        weight default to 1.0.
 
         Args:
             data: Input time series data with a datetime index. Must have the same
@@ -1259,7 +1268,7 @@ class ClusteringResult:
               without that injection.
             - **`method="append"` or `"new_cluster"` with a representation that
               is *computed* rather than *selected*** (`"mean"`, `"distribution"`,
-              `"minmax_mean"`, …). These methods move a period into its own
+              `MinMaxMean(...)`, …). These methods move a period into its own
               cluster after that period's original cluster was represented. A
               selected representation (`"medoid"`, `"maxoid"`) stores the chosen
               period's index and replays exactly; a computed one is recomputed
@@ -1333,10 +1342,14 @@ class ClusteringResult:
             representation=self.representation
         )
 
-        # Validate (and normalize) the stored weights against the new data
         from tsam.weights import validate_weights
 
-        validated_weights = validate_weights(data.columns, self.weights)
+        transfer_weights = {
+            column: weight
+            for column, weight in (self.weights or {}).items()
+            if column in data.columns
+        }
+        validated_weights = validate_weights(data.columns, transfer_weights)
 
         # Use stored segment config if available, otherwise build from transfer fields
         segments: SegmentConfig | None = None

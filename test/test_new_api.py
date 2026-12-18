@@ -369,6 +369,31 @@ class TestClusteringResult:
         loaded = ClusteringResult.from_json(str(json_path))
         assert loaded.period_duration == 24
 
+    def test_json_file_has_one_line_per_field(self, sample_data, tmp_path):
+        """Arrays stay on one line instead of one line per element."""
+        import json
+
+        clustering = aggregate(sample_data, n_clusters=8).clustering
+        json_path = tmp_path / "clustering.json"
+        clustering.to_json(str(json_path))
+
+        text = json_path.read_text()
+        assert json.loads(text) == clustering.to_dict()
+        assert len(text.splitlines()) == len(clustering.to_dict()) + 2
+
+    def test_json_file_is_utf8(self, sample_data, tmp_path):
+        """Non-ASCII column names are written as UTF-8 and load back unchanged."""
+        from tsam import ClusteringResult
+
+        name = "Wärme 🔥"
+        data = sample_data.rename(columns={sample_data.columns[0]: name})
+        clustering = aggregate(data, n_clusters=4, weights={name: 2.0}).clustering
+        json_path = tmp_path / "clustering.json"
+        clustering.to_json(str(json_path))
+
+        assert name.encode("utf-8") in json_path.read_bytes()
+        assert ClusteringResult.from_json(str(json_path)).weights == {name: 2.0}
+
 
 class TestDeterministicPreservation:
     """Tests for deterministic clustering preservation through save/load cycles."""

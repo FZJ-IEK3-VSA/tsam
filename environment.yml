@@ -18,18 +18,18 @@ dependencies:
   # Core dependencies
   - scikit-learn >=1.3.0,<=1.9.1
   - scipy >=1.9.0,<=1.18.1
-  - pandas >=2.2.0,<=3.0.5
-  - numpy >=1.22.4,<=2.4.6
-  - pyomo >=6.4.3,<=6.10.1
+  - pandas >=2.2.0,<=3.0.6
+  - numpy >=1.22.4,<=2.5.5
+  - pyomo >=6.4.3,<=6.11.0
   - tqdm >=4.21.0,<=4.70.1
-  - highspy >=1.7.2,<=1.15.1
-  - plotly >=5.0.0,<=7.0.0
-  - notebook >=7.5.0,<=7.6.2
+  - highspy >=1.7.2,<=1.16.1
+  - plotly >=5.0.0,<=7.2.0
+  - notebook >=7.5.0,<=7.6.5
   # Testing
-  - pytest <=9.1.1
+  - pytest <=9.2.0
   - pytest-cov <=7.1.0
   - pytest-xdist <=3.8.0
-  - pytest-benchmark <=5.3.0
+  - pytest-benchmark <=5.3.1
   - codecov <=2.1.13
   - nbval <=0.11.0
   # nbclient and nbformat are imported directly by scripts/execute_notebooks.py.
@@ -39,9 +39,9 @@ dependencies:
   - nbformat <=5.11.1
   # Documentation
   - mkdocs >=1.6,<=1.6.1
-  - mkdocs-material >=9.5,<=9.7.7
-  - mkdocstrings-python >=0.27,<=2.0.8
-  - mkdocs-jupyter >=0.25,<=0.26.3
+  - mkdocs-material >=9.5,<=9.8.1
+  - mkdocstrings-python >=0.27,<=2.0.11
+  - mkdocs-jupyter >=0.25,<=0.27.0
   - mkdocs-gen-files >=0.5,<=0.6.1
   - mkdocs-literate-nav >=0.6,<=0.6.3
   # d2 renders the architecture diagrams in docs/assets/architecture. It is a
@@ -49,7 +49,7 @@ dependencies:
   # pyproject.toml counterpart.
   - d2
   # Linting and formatting
-  - ruff <=0.16.7
-  - mypy <=2.3.1
-  - pre-commit <=4.6.2
-  - pandas-stubs <=3.0.5.260730
+  - ruff <=0.17.7
+  - mypy <=2.4.1
+  - pre-commit <=4.7.0
+  - pandas-stubs <=3.1.0.261029
