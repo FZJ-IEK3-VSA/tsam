@@ -1141,8 +1141,15 @@ class ClusteringResult:
                 stacklevel=2,
             )
 
-        with open(path, "w") as f:
-            json.dump(self.to_dict(), f, indent=2)
+        # One line per field: `indent=2` would put every array element on its
+        # own line, `indent=None` the whole file on one. Written as UTF-8 (as
+        # RFC 8259 requires) so non-ASCII column names stay readable.
+        fields = (
+            f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}"
+            for k, v in self.to_dict().items()
+        )
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{\n" + ",\n".join(fields) + "\n}\n")
 
     @classmethod
     def from_json(cls, path: str) -> ClusteringResult:
@@ -1160,7 +1167,7 @@ class ClusteringResult:
         """
         import json
 
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return cls.from_dict(json.load(f))
 
     def disaggregate(self, data: pd.DataFrame) -> pd.DataFrame:
