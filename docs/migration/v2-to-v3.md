@@ -61,7 +61,7 @@ The table below maps every old parameter to its v3 equivalent.
 |----------|----------|-------|
 | `timeSeries` | `data` | Renamed. |
 | `noTypicalPeriods` | `n_clusters` | |
-| `hoursPerPeriod` | `period_duration` | Also accepts strings (`'24h'`, `'1d'`). |
+| `hoursPerPeriod` | `period_duration` | Also accepts strings (`'24h'`, `'1D'`). |
 | `resolution` | `temporal_resolution` | Also accepts strings (`'1h'`, `'15min'`). |
 | `clusterMethod` | `ClusterConfig(method=...)` | See [cluster method values](#cluster-method-values). |
 | `representationMethod` | `ClusterConfig(representation=...)` | See [representation values](#representation-method-values). |

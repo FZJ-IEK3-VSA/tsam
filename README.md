@@ -124,7 +124,7 @@ from tsam import aggregate, ClusterConfig, SegmentConfig
 result = tsam.aggregate(
     raw,
     n_clusters=8,
-    period_duration="24h",  # or 24, '1d'
+    period_duration="24h",  # or 24, '1D'
     cluster=ClusterConfig(
         method="hierarchical",
         representation="distribution_minmax",

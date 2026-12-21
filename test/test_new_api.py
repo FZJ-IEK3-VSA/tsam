@@ -628,7 +628,7 @@ class TestDurationParsing:
         result_int = aggregate(sample_data, n_clusters=8, period_duration=24)
         result_float = aggregate(sample_data, n_clusters=8, period_duration=24.0)
         result_hours = aggregate(sample_data, n_clusters=8, period_duration="24h")
-        result_day = aggregate(sample_data, n_clusters=8, period_duration="1d")
+        result_day = aggregate(sample_data, n_clusters=8, period_duration="1D")
 
         # All should produce same typical periods
         pd.testing.assert_frame_equal(
