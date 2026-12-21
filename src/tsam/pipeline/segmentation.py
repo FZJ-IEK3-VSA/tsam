@@ -14,7 +14,6 @@ from tsam.algorithms.concurrency import (
 )
 from tsam.algorithms.segmentation import segmentation
 from tsam.algorithms.selection import deterministic_argmax, deterministic_argmin
-from tsam.commons import bounded_water_fill
 from tsam.config import Distribution, resolve_concurrency_pair_weights
 from tsam.options import options
 
@@ -85,6 +84,68 @@ def segment_typical_periods(
     )
 
 
+def _duration_weighted_quantiles_batch(
+    sorted_csum: np.ndarray,
+    seg_durations: np.ndarray,
+    durs_f: np.ndarray,
+    ro_batch: np.ndarray,
+    n_cands: int,
+    target_sum: float,
+    lo_bound: float,
+    hi_bound: float,
+) -> np.ndarray:
+    """Vectorized ``_duration_weighted_quantiles`` over a ``(B, S)`` batch of segment rank orders."""
+    n_batch, n_segments = ro_batch.shape
+    widths = n_cands * seg_durations[ro_batch]
+    ends = np.cumsum(widths, axis=1)
+    starts = ends - widths
+    means_by_rank = (sorted_csum[ends] - sorted_csum[starts]) / widths
+
+    seg_vals = np.empty((n_batch, n_segments), dtype=float)
+    seg_vals[np.arange(n_batch)[:, None], ro_batch] = means_by_rank
+
+    raw_sums = seg_vals @ durs_f
+    raw_tol = 1e-12 * max(1.0, abs(target_sum))
+    need_wf = np.abs(raw_sums - target_sum) > raw_tol
+    if not np.any(need_wf):
+        return seg_vals
+
+    wf_idx = np.flatnonzero(need_wf)
+    sub = seg_vals[wf_idx]
+    r_sub = raw_sums[wf_idx]
+    if target_sum > 0.0:
+        pos_r = r_sub > 0.0
+        if np.any(pos_r):
+            sub[pos_r] *= (target_sum / r_sub[pos_r])[:, None]
+
+    wf_tol = max(abs(target_sum), 1.0) * options.rescale_tolerance
+    np.clip(sub, lo_bound, hi_bound, out=sub)
+    active_rows = np.arange(len(wf_idx))
+    for _ in range(options.rescale_max_iterations):
+        res = target_sum - (sub[active_rows] @ durs_f)
+        still = np.abs(res) > wf_tol
+        if not np.any(still):
+            break
+        active_rows = active_rows[still]
+        res = res[still]
+        cur = sub[active_rows]
+        room = np.where(res[:, None] > 0.0, hi_bound - cur, cur - lo_bound)
+        cap = room @ durs_f
+        ok = cap > wf_tol
+        if not np.any(ok):
+            break
+        active_rows = active_rows[ok]
+        res = res[ok]
+        room = room[ok]
+        cap = cap[ok]
+        step = np.minimum(np.abs(res), cap)
+        updated = sub[active_rows] + (np.sign(res) * step / cap)[:, None] * room
+        sub[active_rows] = np.clip(updated, lo_bound, hi_bound)
+
+    seg_vals[wf_idx] = sub
+    return seg_vals
+
+
 def _duration_weighted_quantiles(
     sorted_flat: np.ndarray,
     seg_durations: np.ndarray,
@@ -93,39 +154,30 @@ def _duration_weighted_quantiles(
     target_sum: float,
     lo_bound: float,
     hi_bound: float,
+    sorted_csum: np.ndarray | None = None,
 ) -> np.ndarray:
     """Slice ``sorted_flat`` into duration-weighted segment quantile means matching ``target_sum``."""
-    n_segments = len(seg_durations)
-    seg_vals = np.empty(n_segments, dtype=float)
-    pos = 0
-    for seg_idx in seg_rank_order:
-        width = int(n_cands * seg_durations[seg_idx])
-        seg_vals[seg_idx] = float(sorted_flat[pos : pos + width].mean())
-        pos += width
-
-    raw_sum = float(seg_durations @ seg_vals)
-    if abs(raw_sum - target_sum) <= 1e-12 * max(1.0, abs(target_sum)):
-        return seg_vals
-
+    if sorted_csum is None:
+        sorted_csum = np.empty(len(sorted_flat) + 1, dtype=float)
+        sorted_csum[0] = 0.0
+        np.cumsum(sorted_flat, out=sorted_csum[1:])
     durs_f = seg_durations.astype(float)
-    if raw_sum > 0.0 and target_sum > 0.0:
-        seg_vals *= target_sum / raw_sum
-    adjusted, _, _ = bounded_water_fill(
-        seg_vals,
+    return _duration_weighted_quantiles_batch(
+        sorted_csum,
+        seg_durations,
         durs_f,
+        seg_rank_order[None, :],
+        n_cands,
+        target_sum,
         lo_bound,
         hi_bound,
-        target_sum,
-        rel_tolerance=options.rescale_tolerance,
-        max_passes=options.rescale_max_iterations,
-    )
-    return adjusted
+    )[0]
 
 
 def _build_seg_swap_candidates(
     ro: np.ndarray,
     cur_seg_a: np.ndarray,
-    sorted_flat: np.ndarray,
+    sorted_csum_a: np.ndarray,
     durs: np.ndarray,
     durs_f: np.ndarray,
     tri_si: np.ndarray,
@@ -166,16 +218,16 @@ def _build_seg_swap_candidates(
 
     neq_idx = np.flatnonzero(~eq_dur)
     if len(neq_idx):
-        for p_idx in neq_idx:
-            sv_cands[p_idx] = _duration_weighted_quantiles(
-                sorted_flat,
-                durs,
-                ro_cands[p_idx],
-                n_cands,
-                target_sum,
-                lo_bound,
-                hi_bound,
-            )
+        sv_cands[neq_idx] = _duration_weighted_quantiles_batch(
+            sorted_csum_a,
+            durs,
+            durs_f,
+            ro_cands[neq_idx],
+            n_cands,
+            target_sum,
+            lo_bound,
+            hi_bound,
+        )
 
     z_seg = (sv_cands - centre_a) / scale_a
     t_pen = _SEG_BALANCED_TIME_WEIGHT * (
@@ -318,6 +370,9 @@ def refine_segmented_distribution(
             mean_seg[:, s] = means[:, m_s].mean(axis=1)
 
         sorted_flats = np.sort(cdata.reshape(n_attrs, -1), axis=1, kind="stable")
+        sorted_csums = np.zeros((n_attrs, sorted_flats.shape[1] + 1), dtype=float)
+        np.cumsum(sorted_flats, axis=1, out=sorted_csums[:, 1:])
+        durs_f = durs.astype(float)
         lo_bounds = np.minimum(
             0.0, np.minimum(period_tp.min(axis=0), sorted_flats[:, 0])
         )
@@ -373,6 +428,7 @@ def refine_segmented_distribution(
                         float(target_sums[a]),
                         float(lo_bounds[a]),
                         float(hi_bounds[a]),
+                        sorted_csums[a],
                     )
             continue
 
@@ -410,6 +466,7 @@ def refine_segmented_distribution(
                         float(target_sums[a]),
                         float(lo_bounds[a]),
                         float(hi_bounds[a]),
+                        sorted_csums[a],
                     )
             continue
 
@@ -432,16 +489,16 @@ def refine_segmented_distribution(
             if col in course_cols:
                 cand_seg[a] = seg_vals_all[k, :, a][None, :]
             else:
-                for m in range(n_cands):
-                    cand_seg[a, m] = _duration_weighted_quantiles(
-                        sorted_flats[a],
-                        durs,
-                        seg_orders[a, m],
-                        n_cands,
-                        float(target_sums[a]),
-                        float(lo_bounds[a]),
-                        float(hi_bounds[a]),
-                    )
+                cand_seg[a] = _duration_weighted_quantiles_batch(
+                    sorted_csums[a],
+                    durs,
+                    durs_f,
+                    seg_orders[a],
+                    n_cands,
+                    float(target_sums[a]),
+                    float(lo_bounds[a]),
+                    float(hi_bounds[a]),
+                )
 
         cand_exp = cand_seg[:, :, seg_labels]
         z = (cand_exp - centre[:, None, None]) / scale[:, None, None]
@@ -473,6 +530,7 @@ def refine_segmented_distribution(
                     float(target_sums[a]),
                     float(lo_bounds[a]),
                     float(hi_bounds[a]),
+                    sorted_csums[a],
                 )
                 cur_rank[a] = indep_order[a]
 
@@ -528,7 +586,6 @@ def refine_segmented_distribution(
                 seg_starts = np.zeros(n_segments, dtype=int)
                 if n_segments > 1:
                     np.cumsum(durs[:-1], out=seg_starts[1:])
-                durs_f = durs.astype(float)
                 inv_nt = 1.0 / n_timesteps_per_period
                 tri_si, tri_sj = np.triu_indices(n_segments, k=1)
                 n_pairs = len(tri_si)
@@ -557,7 +614,7 @@ def refine_segmented_distribution(
                     ) = _build_seg_swap_candidates(
                         cur_rank[a],
                         cur_seg[a],
-                        sorted_flats[a],
+                        sorted_csums[a],
                         durs,
                         durs_f,
                         tri_si,
@@ -618,7 +675,7 @@ def refine_segmented_distribution(
                     ) = _build_seg_swap_candidates(
                         cur_rank[a_sw],
                         cur_seg[a_sw],
-                        sorted_flats[a_sw],
+                        sorted_csums[a_sw],
                         durs,
                         durs_f,
                         tri_si,

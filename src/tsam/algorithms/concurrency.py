@@ -647,12 +647,9 @@ def _balanced(
         return order
 
     tri_i, tri_j = np.triu_indices(n_timesteps, k=1)
-    m_li = tri_i > 0
-    li, lj = tri_i[m_li], tri_j[m_li]
-    m_rj = tri_j < (n_timesteps - 1)
-    ri, rj = tri_i[m_rj], tri_j[m_rj]
-    m_na = tri_j != (tri_i + 1)
-    ni, nj = tri_i[m_na], tri_j[m_na]
+    adj_diag = np.arange(n_timesteps - 1)
+    edge_mat = np.empty((n_timesteps, n_timesteps), dtype=float)
+    inv_tm1 = 1.0 / (n_timesteps - 1)
 
     allowed_pairs = {
         a: (~pinned_steps[a, tri_i]) & (~pinned_steps[a, tri_j]) for a in movable
@@ -674,35 +671,41 @@ def _balanced(
     two_delta_inv_t: dict[int, np.ndarray] = {}
     delta_sq_inv_t2: dict[int, np.ndarray] = {}
     static_d: dict[int, np.ndarray] = {}
+    zm_time_coeff = {
+        a: _BALANCED_TIME_WEIGHT * two_inv_t * (z_means[a, tri_j] - z_means[a, tri_i])
+        for a in active_movable
+    }
 
     def _refresh_attr_cache(a: int) -> None:
         za = current[a]
         delta_a = za[tri_j] - za[tri_i]
         two_delta_inv_t[a] = two_inv_t * delta_a
         delta_sq_inv_t2[a] = (delta_a * delta_a) * inv_t2
-        d_time = (
-            _BALANCED_TIME_WEIGHT
-            * two_inv_t
-            * delta_a
-            * (z_means[a, tri_j] - z_means[a, tri_i])
-        )
+        d_time = delta_a * zm_time_coeff[a]
         r_star = float(target_ramp[a])
         if r_star > 1e-12:
             cur_edges = np.abs(np.diff(za))
-            cur_ramp = float(cur_edges.sum()) / (n_timesteps - 1)
-            d_edge_sum = np.zeros_like(delta_a)
-            d_edge_sum[m_li] += np.abs(za[lj] - za[li - 1]) - cur_edges[li - 1]
-            d_edge_sum[m_rj] += np.abs(za[rj + 1] - za[ri]) - cur_edges[rj]
-            d_edge_sum[m_na] += (
-                np.abs(za[ni + 1] - za[nj])
-                - cur_edges[ni]
-                + np.abs(za[ni] - za[nj - 1])
-                - cur_edges[nj - 1]
+            cur_ramp = float(cur_edges.sum()) * inv_tm1
+            edge_mat.fill(0.0)
+            # i > 0: |za[j] - za[i - 1]| - cur_edges[i - 1]
+            edge_mat[1:, :] += np.abs(za[None, :] - za[:-1, None]) - cur_edges[:, None]
+            # j < T - 1: |za[j + 1] - za[i]| - cur_edges[j]
+            edge_mat[:, :-1] += np.abs(za[None, 1:] - za[:, None]) - cur_edges[None, :]
+            # Non-adjacent (j != i + 1): |za[i + 1] - za[j]| - cur_edges[i] + |za[i] - za[j - 1]| - cur_edges[j - 1]
+            na_i = np.abs(za[1:, None] - za[None, :]) - cur_edges[:, None]
+            na_j = np.abs(za[:, None] - za[None, :-1]) - cur_edges[None, :]
+            edge_mat[:-1, :] += na_i
+            edge_mat[:, 1:] += na_j
+            # Undo the non-adjacent terms on the superdiagonal (j == i + 1)
+            edge_mat[adj_diag, adj_diag + 1] -= (
+                na_i[adj_diag, adj_diag + 1] + na_j[adj_diag, adj_diag]
             )
-            new_ramp = cur_ramp + d_edge_sum / (n_timesteps - 1)
+            d_edge_sum = edge_mat[tri_i, tri_j]
+            new_ramp = cur_ramp + d_edge_sum * inv_tm1
+            inv_r_star = 1.0 / r_star
             d_ramp = _BALANCED_RAMP_WEIGHT * (
-                ((new_ramp - r_star) / r_star) ** 2
-                - ((cur_ramp - r_star) / r_star) ** 2
+                ((new_ramp - r_star) * inv_r_star) ** 2
+                - ((cur_ramp - r_star) * inv_r_star) ** 2
             )
             static_d[a] = d_time + d_ramp
         else:
@@ -737,15 +740,18 @@ def _balanced(
             gain_vec = -(d_corr + static_d[a])
             gain_vec[~valid] = -np.inf
             idx = deterministic_argmax(gain_vec)
-            g_val = float(np.round(gain_vec[idx], 10))
+            g_raw = float(gain_vec[idx])
+            if not np.isfinite(g_raw):
+                continue
+            g_val = round(g_raw, 10)
             if g_val <= _MIN_IMPROVEMENT:
                 continue
             t1, t2 = int(tri_i[idx]), int(tri_j[idx])
             tie_key = (
                 t1,
                 t2,
-                float(np.round(za[t1], 10)),
-                float(np.round(za[t2], 10)),
+                round(float(za[t1]), 10),
+                round(float(za[t2]), 10),
             )
             if g_val > best_gain or (
                 g_val == best_gain and (best_tie is None or tie_key < best_tie)
