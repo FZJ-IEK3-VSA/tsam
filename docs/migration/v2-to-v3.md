@@ -202,14 +202,15 @@ controlled by separate parameters (`distributionPeriodWise`,
 Columns not listed in `max_columns` or `min_columns` default to mean.
 
 !!! note
-    The string shortcuts that v3 accepted for these representations raise a
-    `ValueError`. Pass the typed object instead:
+    The `"distribution"` and `"distribution_minmax"` string shortcuts are
+    deprecated (emitting a `FutureWarning` and planned for removal in v5). Pass
+    the typed object instead:
 
     - `"distribution"` -> `Distribution()`
     - `"distribution_minmax"` -> `Distribution(preserve_minmax=True)`
-    - `"minmax_mean"` -> `MinMaxMean(...)`; the string could not name the
-      columns that keep their min or max, and it used to fall back to the
-      plain mean.
+    - `"minmax_mean"` raises a `ValueError` -> pass `MinMaxMean(...)`; the
+      string could not name the columns that keep their min or max, and it used
+      to fall back to the plain mean.
 
 ### Extreme method values { #extreme-method-values }
 

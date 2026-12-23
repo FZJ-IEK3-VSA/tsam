@@ -20,6 +20,8 @@ RepresentationMethod = Literal[
     "mean",
     "medoid",
     "maxoid",
+    "distribution",
+    "distribution_minmax",
 ]
 
 # Representation each clustering method falls back to when
@@ -297,25 +299,42 @@ class MinMaxMean:
 Representation = RepresentationMethod | Distribution | MinMaxMean
 
 
-def _reject_removed_string(representation: object) -> None:
-    """Reject the representation strings that typed objects have replaced.
+def _reject_minmax_mean_string(representation: object) -> None:
+    """Reject the bare ``"minmax_mean"`` string.
 
-    ``"minmax_mean"`` cannot say which columns keep their min or max, so it used
-    to fall back to ``"mean"`` for every column without any signal (#490).
-    ``"distribution"`` and ``"distribution_minmax"`` were redundant with
-    ``Distribution(...)`` and could not reach its other options (#489).
+    The string cannot say which columns keep their min or max, so it used to
+    fall back to ``"mean"`` for every column without any signal (#490).
     """
     if representation == "minmax_mean":
         raise ValueError(
             'representation="minmax_mean" cannot specify which columns use min '
             "or max. Pass MinMaxMean(max_columns=[...], min_columns=[...]) instead."
         )
-    if representation in ("distribution", "distribution_minmax"):
-        minmax = "preserve_minmax=True" if representation != "distribution" else ""
-        raise ValueError(
-            f'representation="{representation}" is no longer supported. '
-            f"Pass Distribution({minmax}) instead."
+
+
+def _deprecate_distribution_string(representation: Representation) -> Representation:
+    """Warn and normalize deprecated distribution representation strings.
+
+    ``"distribution"`` and ``"distribution_minmax"`` are kept for backwards
+    compatibility and planned for removal in v5 (#489).
+    """
+    if representation == "distribution":
+        warnings.warn(
+            'representation="distribution" is deprecated and planned for '
+            "removal in v5. Pass Distribution() instead.",
+            FutureWarning,
+            stacklevel=3,
         )
+        return Distribution()
+    if representation == "distribution_minmax":
+        warnings.warn(
+            'representation="distribution_minmax" is deprecated and planned '
+            "for removal in v5. Pass Distribution(preserve_minmax=True) instead.",
+            FutureWarning,
+            stacklevel=3,
+        )
+        return Distribution(preserve_minmax=True)
+    return representation
 
 
 # The clustering method: a string name (backward compat) or a typed object
@@ -402,6 +421,9 @@ class ClusterConfig:
             - "mean": Centroid (average of cluster members)
             - "medoid": Actual period closest to centroid
             - "maxoid": Actual period most dissimilar to others
+            - "distribution": Deprecated alias for ``Distribution()`` (removal in v5)
+            - "distribution_minmax": Deprecated alias for
+              ``Distribution(preserve_minmax=True)`` (removal in v5)
 
             Typed objects (for additional options):
             - ``Distribution(scope="local"|"global", preserve_minmax=False)``:
@@ -464,7 +486,9 @@ class ClusterConfig:
                 method = KMedoids(solver=solver)
             # solver has no effect for non-kmedoids methods (it never did); ignored.
 
-        _reject_removed_string(representation)
+        _reject_minmax_mean_string(representation)
+        if representation is not None:
+            representation = _deprecate_distribution_string(representation)
 
         object.__setattr__(self, "method", method)
         object.__setattr__(self, "representation", representation)
@@ -576,6 +600,9 @@ class SegmentConfig:
         representation: How to represent each segment:
             - "mean": Average value of timesteps in segment
             - "medoid": Actual timestep closest to segment mean
+            - "distribution": Deprecated alias for ``Distribution()`` (removal in v5)
+            - "distribution_minmax": Deprecated alias for
+              ``Distribution(preserve_minmax=True)`` (removal in v5)
             - ``Distribution(...)``: Preserve the value distribution (see Note)
             - ``MinMaxMean(...)``: Per-column min/max/mean
 
@@ -602,7 +629,10 @@ class SegmentConfig:
             raise ValueError(f"n_segments must be positive, got {self.n_segments}")
         # Note: Upper bound validation (n_segments <= timesteps_per_period)
         # is performed in api.aggregate() when period_duration is known.
-        _reject_removed_string(self.representation)
+        _reject_minmax_mean_string(self.representation)
+        representation = _deprecate_distribution_string(self.representation)
+        if representation is not self.representation:
+            object.__setattr__(self, "representation", representation)
         if (
             isinstance(self.representation, Distribution)
             and self.representation.preserve_minmax

@@ -17,7 +17,7 @@ you — these are the ones that do:
 | upgrade from **3.4.1 or earlier** and use `distribution_minmax` / `maxoid` | [Integral and min/max preservation](#integral-and-minmax-preservation) |
 | transfer a clustering built with `scale_by_column_means` | [Transferring a clustering](#transferring-a-clustering-clusteringresultapply) |
 | rely on a `MinMaxMean` column name that does not exist | [Configurations that now raise or warn](#configurations-that-now-raise-or-warn) |
-| pass `representation="distribution"` or `"distribution_minmax"` as a string | [Configurations that now raise or warn](#configurations-that-now-raise-or-warn) |
+| pass `representation="distribution"` or `"distribution_minmax"` as a string | [Newly deprecated](#newly-deprecated-alias-kept-for-one-release) |
 
 Weight handling and representative tie-breaking also changed, but neither
 alters results for anyone coming from 3.4.2.
@@ -185,8 +185,6 @@ which case it was never reproducible anyway.
 | Column in both `MinMaxMean.max_columns` and `min_columns` | silently `max` | `ValueError` |
 | `MinMaxMean` naming a column not in the data | silently ignored | `ValueError` |
 | `representation="minmax_mean"` as a bare string | silently `mean` | `ValueError`; pass `MinMaxMean(...)` |
-| `representation="distribution"` as a bare string | accepted | `ValueError`; pass `Distribution()` |
-| `representation="distribution_minmax"` as a bare string | accepted | `ValueError`; pass `Distribution(preserve_minmax=True)` |
 | `ClusterConfig.representation` with `use_duration_curves=True` | silently ignored | `UserWarning` |
 | Series length not a whole number of periods | padded silently | padded, with a `UserWarning` |
 
@@ -221,6 +219,10 @@ configuration. Passing `weights=` to `ClusterConfig` now raises `TypeError`.
   stage-neutral (each group's own distribution) versus `"global"` (the enclosing
   whole's). The old value still works — it is normalized to `"local"` and emits a
   `FutureWarning` — and is behaviorally identical.
+- `representation="distribution"` and `representation="distribution_minmax"` are
+  deprecated and planned for removal in v5. They still work — they emit a
+  `FutureWarning` and are normalized to `Distribution()` and
+  `Distribution(preserve_minmax=True)`.
 
 ## Weight semantics — restructured, not changed
 
