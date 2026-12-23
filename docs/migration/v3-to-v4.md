@@ -17,6 +17,7 @@ you — these are the ones that do:
 | upgrade from **3.4.1 or earlier** and use `distribution_minmax` / `maxoid` | [Integral and min/max preservation](#integral-and-minmax-preservation) |
 | transfer a clustering built with `scale_by_column_means` | [Transferring a clustering](#transferring-a-clustering-clusteringresultapply) |
 | rely on a `MinMaxMean` column name that does not exist | [Configurations that now raise or warn](#configurations-that-now-raise-or-warn) |
+| pass `representation="distribution"` or `"distribution_minmax"` as a string | [Newly deprecated](#newly-deprecated-alias-kept-for-one-release) |
 
 Weight handling and representative tie-breaking also changed, but neither
 alters results for anyone coming from 3.4.2.
@@ -199,7 +200,7 @@ The v3 deprecation shims have been **removed** in v4:
 | `AggregationResult.cluster_weights` | `AggregationResult.cluster_counts` |
 | `ClusterConfig(normalize_column_means=...)` | `ClusterConfig(scale_by_column_means=...)` |
 | `ClusterConfig(weights=...)` | top-level `aggregate(..., weights={...})` |
-| Verbose representation names (`"meanRepresentation"`, `"distributionRepresentation"`, …) | short names (`"mean"`, `"distribution"`, …) — see [representation values](v2-to-v3.md#representation-method-values) |
+| Verbose representation names (`"meanRepresentation"`, `"distributionRepresentation"`, …) | short names (`"mean"`, `"medoid"`, …) and typed objects — see [representation values](v2-to-v3.md#representation-method-values) |
 | `LegacyAPIWarning` | — (no longer needed; the legacy API is gone) |
 | `tsam.weights.MIN_WEIGHT` | `tsam.options.min_weight` |
 
@@ -218,6 +219,10 @@ configuration. Passing `weights=` to `ClusterConfig` now raises `TypeError`.
   stage-neutral (each group's own distribution) versus `"global"` (the enclosing
   whole's). The old value still works — it is normalized to `"local"` and emits a
   `FutureWarning` — and is behaviorally identical.
+- `representation="distribution"` and `representation="distribution_minmax"` are
+  deprecated and planned for removal in v5. They still work — they emit a
+  `FutureWarning` and are normalized to `Distribution()` and
+  `Distribution(preserve_minmax=True)`.
 
 ## Weight semantics — restructured, not changed
 

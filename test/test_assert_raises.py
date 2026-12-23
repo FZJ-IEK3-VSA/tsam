@@ -1,11 +1,19 @@
 import copy
+import re
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from conftest import TESTDATA_CSV
-from tsam import ClusterConfig, ExtremeConfig, MinMaxMean, SegmentConfig, aggregate
+from tsam import (
+    ClusterConfig,
+    Distribution,
+    ExtremeConfig,
+    MinMaxMean,
+    SegmentConfig,
+    aggregate,
+)
 
 # NOTE: The legacy ``TimeSeriesAggregation`` constructor performed runtime
 # type-checks on a number of scalar/boolean keyword arguments (e.g.
@@ -128,10 +136,37 @@ def test_minmax_mean_string_is_rejected_for_segments():
         SegmentConfig(n_segments=6, representation="minmax_mean")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    ("string", "expected", "replacement"),
+    [
+        ("distribution", Distribution(), "Distribution()"),
+        (
+            "distribution_minmax",
+            Distribution(preserve_minmax=True),
+            "Distribution(preserve_minmax=True)",
+        ),
+    ],
+)
+def test_distribution_strings_are_deprecated(string, expected, replacement):
+    """The strings emit FutureWarning and normalize to Distribution(...) (#489)."""
+    match = re.escape(f"planned for removal in v5. Pass {replacement} instead")
+    with pytest.warns(FutureWarning, match=match):
+        cfg = ClusterConfig(method="hierarchical", representation=string)
+    assert cfg.representation == expected
+    with pytest.warns(FutureWarning, match=match):
+        seg = SegmentConfig(n_segments=6, representation=string)
+    assert seg.representation == expected
+    with pytest.warns(FutureWarning, match=match):
+        loaded = ClusterConfig.from_dict(
+            {"method": "hierarchical", "representation": string}
+        )
+    assert loaded.representation == expected
+
+
 def test_representation_with_duration_curves_warns():
     """The duration-curve path ignores the configured representation."""
     with pytest.warns(UserWarning, match="no effect together with"):
-        ClusterConfig(representation="distribution", use_duration_curves=True)
+        ClusterConfig(representation="medoid", use_duration_curves=True)
 
 
 if __name__ == "__main__":

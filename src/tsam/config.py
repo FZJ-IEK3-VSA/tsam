@@ -154,8 +154,7 @@ class Distribution:
             segment representation). "cluster" is accepted as a deprecated alias
             for "local" (the old name, which was misleading for segment
             representations where the group is a segment, not a cluster).
-        preserve_minmax: If True, also preserves min/max values per timestep
-            (equivalent to old "distribution_minmax").
+        preserve_minmax: If True, also preserves min/max values per timestep.
         reference_attribute: Name of a data column. If given, a single temporal
             ordering derived from this attribute is applied to all attributes,
             preserving their concurrency (co-incidence in time) with the
@@ -313,6 +312,31 @@ def _reject_minmax_mean_string(representation: object) -> None:
         )
 
 
+def _deprecate_distribution_string(representation: Representation) -> Representation:
+    """Warn and normalize deprecated distribution representation strings.
+
+    ``"distribution"`` and ``"distribution_minmax"`` are kept for backwards
+    compatibility and planned for removal in v5 (#489).
+    """
+    if representation == "distribution":
+        warnings.warn(
+            'representation="distribution" is deprecated and planned for '
+            "removal in v5. Pass Distribution() instead.",
+            FutureWarning,
+            stacklevel=3,
+        )
+        return Distribution()
+    if representation == "distribution_minmax":
+        warnings.warn(
+            'representation="distribution_minmax" is deprecated and planned '
+            "for removal in v5. Pass Distribution(preserve_minmax=True) instead.",
+            FutureWarning,
+            stacklevel=3,
+        )
+        return Distribution(preserve_minmax=True)
+    return representation
+
+
 # The clustering method: a string name (backward compat) or a typed object
 # carrying that method's options (currently ``KMedoids`` and ``KMeans``;
 # more may follow).
@@ -397,15 +421,17 @@ class ClusterConfig:
             - "mean": Centroid (average of cluster members)
             - "medoid": Actual period closest to centroid
             - "maxoid": Actual period most dissimilar to others
-            - "distribution": Preserve value distribution (duration curve)
-            - "distribution_minmax": Distribution + preserve min/max values
+            - "distribution": Deprecated alias for ``Distribution()`` (removal in v5)
+            - "distribution_minmax": Deprecated alias for
+              ``Distribution(preserve_minmax=True)`` (removal in v5)
 
             Typed objects (for additional options):
             - ``Distribution(scope="local"|"global", preserve_minmax=False)``:
-              Preserve value distribution. ``scope`` controls whether each
-              cluster's distribution is preserved separately ("local") or
-              only the overall time series distribution ("global"). ``"cluster"``
-              is a deprecated alias for ``"local"``.
+              Preserve value distribution (duration curve). ``scope`` controls
+              whether each cluster's distribution is preserved separately
+              ("local") or only the overall time series distribution
+              ("global"). ``preserve_minmax=True`` also preserves min/max
+              values. ``"cluster"`` is a deprecated alias for ``"local"``.
             - ``MinMaxMean(max_columns=[...], min_columns=[...])``:
               Combine min/max/mean per column. Columns not listed default to mean.
 
@@ -461,6 +487,8 @@ class ClusterConfig:
             # solver has no effect for non-kmedoids methods (it never did); ignored.
 
         _reject_minmax_mean_string(representation)
+        if representation is not None:
+            representation = _deprecate_distribution_string(representation)
 
         object.__setattr__(self, "method", method)
         object.__setattr__(self, "representation", representation)
@@ -572,8 +600,10 @@ class SegmentConfig:
         representation: How to represent each segment:
             - "mean": Average value of timesteps in segment
             - "medoid": Actual timestep closest to segment mean
-            - "distribution": Preserve distribution within segment
-            - ``Distribution(...)``: Distribution with additional options (see Note)
+            - "distribution": Deprecated alias for ``Distribution()`` (removal in v5)
+            - "distribution_minmax": Deprecated alias for
+              ``Distribution(preserve_minmax=True)`` (removal in v5)
+            - ``Distribution(...)``: Preserve the value distribution (see Note)
             - ``MinMaxMean(...)``: Per-column min/max/mean
 
     Note:
@@ -600,6 +630,9 @@ class SegmentConfig:
         # Note: Upper bound validation (n_segments <= timesteps_per_period)
         # is performed in api.aggregate() when period_duration is known.
         _reject_minmax_mean_string(self.representation)
+        representation = _deprecate_distribution_string(self.representation)
+        if representation is not self.representation:
+            object.__setattr__(self, "representation", representation)
         if (
             isinstance(self.representation, Distribution)
             and self.representation.preserve_minmax
