@@ -66,7 +66,7 @@ requires-python = ">=3.10,<3.15"
 develop = [
   "pytest<=9.2.0",
   "pytest-cov<=7.1.0",
-  "pytest-xdist<=3.8.0",
+  "pytest-xdist<=3.9.0",
   "pytest-benchmark<=5.3.1",
   "codecov<=2.1.13",
   "mkdocs>=1.6,<=1.6.1",
