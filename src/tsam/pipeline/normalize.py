@@ -68,7 +68,10 @@ def normalize(
     normalized_mean = normalized.mean()
 
     if scale_by_column_means:
-        normalized = normalized / normalized_mean
+        # Constant columns map to all 0.0 under MinMaxScaler (mean == 0.0);
+        # leave them at 0.0 rather than producing 0.0 / 0.0 = NaN.
+        safe_mean = normalized_mean.where(normalized_mean != 0, 1.0)
+        normalized = normalized / safe_mean
 
     return NormalizedData(
         values=normalized,
