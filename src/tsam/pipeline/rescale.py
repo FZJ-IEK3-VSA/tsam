@@ -36,7 +36,10 @@ def rescale_representatives(
     **Solution.** Iteratively scale each column of each non-extreme cluster
     center until its occurrence-weighted sum matches the original total within
     tolerance. Values are clipped to ``[0, scale_ub]``, where ``scale_ub``
-    depends on ``normalize_column_means`` (ratio of max to mean). Because the
+    is 1 unless ``normalize_column_means`` is set; then it is
+    ``(max - min) / (mean - min)``, the column maximum expressed in the
+    normalized space (min-max scaled to [0, 1], then divided by the
+    post-scaling mean). Because the
     data is unweighted at this point, no weight compensation is needed for the
     clip bound.
 
