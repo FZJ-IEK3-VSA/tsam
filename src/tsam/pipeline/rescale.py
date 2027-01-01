@@ -36,7 +36,10 @@ def rescale_representatives(
     **Solution.** Iteratively scale each column of each non-extreme cluster
     center until its occurrence-weighted sum matches the original total within
     tolerance. Values are clipped to ``[0, scale_ub]``, where ``scale_ub``
-    depends on ``normalize_column_means`` (ratio of max to mean). Because the
+    is 1 unless ``normalize_column_means`` is set; then it is
+    ``(max - min) / (mean - min)``, the column maximum expressed in the
+    normalized space (min-max scaled to [0, 1], then divided by the
+    post-scaling mean). Because the
     data is unweighted at this point, no weight compensation is needed for the
     clip bound.
 
@@ -109,12 +112,19 @@ def rescale_representatives(
             weighting_vec[idx_wo_peak] * col_data[idx_wo_peak, :].sum(axis=1)
         )
 
-        # Define the upper scale dependent on the weighting of the series
+        # Define the upper scale in normalized space: after MinMaxScaler to
+        # [0, 1] and dividing by the post-scaling mean
+        # (mean - min) / (max - min), the exact upper bound is
+        # (max - min) / (mean - min), which stays finite and positive for any
+        # non-constant column regardless of offset or sign.
         scale_ub = 1.0
         if normalize_column_means:
-            scale_ub = (
-                scale_ub * original_data[column].max() / original_data[column].mean()
-            )
+            col_min = float(original_data[column].min())
+            col_mean = float(original_data[column].mean())
+            col_max = float(original_data[column].max())
+            denom = col_mean - col_min
+            if denom > 0:
+                scale_ub = (col_max - col_min) / denom
 
         # Shape-preserving warm start, then water-fill the residual within
         # [0, scale_ub] (see bounded_water_fill).

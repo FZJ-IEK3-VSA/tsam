@@ -1,5 +1,6 @@
 import os
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -53,6 +54,94 @@ def test_samemean():
     np.testing.assert_array_almost_equal(
         raw.mean(), rearangedData[raw.columns].mean(), decimal=4
     )
+
+
+def test_scale_by_column_means_constant_column() -> None:
+    """A constant column must not produce NaN under scale_by_column_means=True."""
+    idx = pd.date_range("2025-01-01", periods=96, freq="h")
+    df = pd.DataFrame(
+        {
+            "load": np.tile(np.linspace(10.0, 50.0, 24), 4),
+            "flat": np.full(96, 5.0),
+        },
+        index=idx,
+    )
+    res = aggregate(
+        df,
+        n_clusters=2,
+        period_duration=24,
+        cluster=ClusterConfig(scale_by_column_means=True),
+    )
+    np.testing.assert_allclose(res.reconstructed["flat"].to_numpy(), 5.0)
+    assert not res.reconstructed.isna().any().any()
+
+
+@pytest.mark.parametrize(
+    ("name", "values"),
+    [
+        (
+            "offset_positive",
+            np.concatenate(
+                [
+                    np.linspace(100.0, 110.0, 24),
+                    np.linspace(101.0, 109.0, 24),
+                    np.linspace(100.0, 104.0, 24),
+                    np.linspace(106.0, 110.0, 24),
+                ]
+            ),
+        ),
+        (
+            "negative_mean",
+            np.concatenate(
+                [
+                    np.linspace(-20.0, 5.0, 24),
+                    np.linspace(-18.0, 2.0, 24),
+                    np.linspace(-15.0, 0.0, 24),
+                    np.linspace(-12.0, 4.0, 24),
+                ]
+            ),
+        ),
+        (
+            "zero_mean",
+            np.concatenate(
+                [
+                    np.linspace(-10.0, 10.0, 24),
+                    np.linspace(-8.0, 8.0, 24),
+                    np.linspace(-5.0, 5.0, 24),
+                    np.linspace(-10.0, 10.0, 24),
+                ]
+            ),
+        ),
+    ],
+)
+def test_scale_by_column_means_rescale_bounds(name: str, values: np.ndarray) -> None:
+    """Rescaling with scale_by_column_means=True must preserve means and stay within
+    original column bounds for offset, negative-mean, and zero-mean columns."""
+    idx = pd.date_range("2025-01-01", periods=len(values), freq="h")
+    df = pd.DataFrame(
+        {
+            name: values,
+            "pv": np.tile(np.linspace(0.0, 1.0, 24), 4),
+        },
+        index=idx,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = aggregate(
+            df,
+            n_clusters=2,
+            period_duration=24,
+            cluster=ClusterConfig(scale_by_column_means=True),
+            preserve_column_means=True,
+        )
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+    rec = res.reconstructed[name]
+    assert np.isfinite(rec).all()
+    assert rec.min() >= df[name].min() - 1e-9
+    assert rec.max() <= df[name].max() + 1e-9
+    np.testing.assert_allclose(rec.mean(), df[name].mean(), atol=1e-6)
+    # Offset/shifted signals must not be artificially flat-topped near their mean
+    assert rec.max() - rec.min() > 0.5 * (df[name].max() - df[name].min())
 
 
 if __name__ == "__main__":
